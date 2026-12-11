@@ -1,0 +1,48 @@
+<svg width="1200" height="800" viewBox="0 0 1200 800" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1200" height="800" fill="#D7EEF9"/>
+  <rect y="540" width="1200" height="260" fill="#A7D98D"/>
+  <path d="M0 600C120 560 200 570 310 610C430 655 515 660 630 620C740 582 870 570 1200 610V800H0V600Z" fill="#7CC36A"/>
+  <rect x="120" y="250" width="260" height="260" fill="#F2F4F7"/>
+  <rect x="390" y="210" width="380" height="300" fill="#EAD8BD"/>
+  <rect x="790" y="250" width="290" height="260" fill="#F7C75A"/>
+  <rect x="500" y="275" width="150" height="150" fill="#B0D6EC"/>
+  <rect x="520" y="390" width="110" height="110" fill="#8FB8D9"/>
+  <rect x="170" y="315" width="170" height="180" fill="#D6DEEA"/>
+  <rect x="830" y="315" width="210" height="180" fill="#F4E0A2"/>
+  <path d="M430 205H750L780 250H400L430 205Z" fill="#8B6A3A"/>
+  <rect x="455" y="250" width="270" height="30" fill="#C5D4E5"/>
+  <rect x="440" y="275" width="300" height="20" fill="#9AB0C9"/>
+  <rect x="470" y="370" width="40" height="100" fill="#E7F1F8"/>
+  <rect x="690" y="370" width="40" height="100" fill="#E7F1F8"/>
+  <path d="M425 500H770V550H425V500Z" fill="#B2BCCA"/>
+  <rect x="170" y="505" width="150" height="18" fill="#9AA7BD"/>
+  <rect x="800" y="505" width="180" height="18" fill="#B38B24"/>
+  <path d="M110 650H1090" stroke="#E0E9F5" stroke-width="12" stroke-linecap="round"/>
+  <path d="M570 520V650" stroke="#D4E0EA" stroke-width="18"/>
+  <circle cx="1050" cy="120" r="65" fill="#F8F7F0" opacity="0.7"/>
+  <circle cx="1050" cy="120" r="35" fill="#C8D7E0"/>
+  <g fill="#2F7D32">
+    <circle cx="60" cy="620" r="37"/>
+    <circle cx="120" cy="630" r="40"/>
+    <circle cx="190" cy="615" r="35"/>
+    <circle cx="1010" cy="630" r="42"/>
+    <circle cx="1080" cy="640" r="35"/>
+  </g>
+  <g fill="#7F5C3A">
+    <rect x="200" y="610" width="10" height="80"/>
+    <rect x="1000" y="610" width="10" height="80"/>
+  </g>
+  <g fill="#F4F6F8">
+    <rect x="54" y="660" width="16" height="52"/>
+    <rect x="1130" y="660" width="16" height="52"/>
+  </g>
+  <g fill="#EAF5FF">
+    <rect x="202" y="7" width="20" height="42"/>
+    <rect x="332" y="20" width="18" height="30"/>
+    <rect x="910" y="18" width="18" height="35"/>
+  </g>
+  <g fill="#C5D5E9">
+    <rect x="210" y="55" width="80" height="12"/>
+    <rect x="912" y="60" width="90" height="14"/>
+  </g>
+</svg>

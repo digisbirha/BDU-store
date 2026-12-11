@@ -1,0 +1,7 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+
+export default function Pagination({ page, pageCount, total, pageSize, onPageChange }) {
+  const first = total > 0 ? (page - 1) * pageSize + 1 : 0;
+  const last = Math.min(page * pageSize, total);
+  return <nav className="requester-pagination flex flex-wrap items-center justify-between gap-3 overflow-x-auto border-t border-emerald-100 bg-white px-4 py-3 text-[11px]" aria-label="Pagination"><span className="shrink-0 font-semibold !text-slate-700">Showing {first}-{last} of {total}</span><div className="flex shrink-0 flex-nowrap items-center gap-1"><button type="button" onClick={() => onPageChange(page - 1)} disabled={page === 1 || pageCount <= 1} className="rounded-md p-1.5 !text-slate-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous page"><ChevronLeft className="h-4 w-4" /></button>{Array.from({ length: pageCount }, (_, index) => index + 1).map((value) => <button key={value} type="button" onClick={() => onPageChange(value)} className={`min-w-7 rounded-md px-2 py-1.5 font-bold ${value === page ? 'bg-emerald-700 !text-white' : '!text-slate-700 hover:bg-emerald-100'}`} aria-current={value === page ? 'page' : undefined}>{value}</button>)}<button type="button" onClick={() => onPageChange(page + 1)} disabled={page === pageCount || pageCount <= 1} className="rounded-md p-1.5 !text-slate-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next page"><ChevronRight className="h-4 w-4" /></button></div></nav>;
+}

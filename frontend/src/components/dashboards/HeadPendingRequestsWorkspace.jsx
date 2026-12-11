@@ -1,0 +1,57 @@
+import { useMemo, useState } from 'react';
+import { Check, Eye, Filter, Loader2, Search, X } from 'lucide-react';
+import { REQUEST_STATUS } from '../../utils/constants';
+import DashboardPagination from './DashboardPagination';
+
+const formatDate = (value) => value ? new Date(value).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Not recorded';
+const totalQuantity = (request, field) => request.quantitySummary?.[field] || request.items?.reduce((total, line) => total + Number(line[field] || 0), 0) || 0;
+
+function Priority({ value }) {
+  const tone = value === 'High' ? 'bg-red-50 text-red-700' : value === 'Low' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-700';
+  return <span className={`rounded-md px-2 py-1 text-[10px] font-bold ${tone}`}>{value || 'Medium'}</span>;
+}
+
+export default function HeadPendingRequestsWorkspace({ requests = [], onDecision, department, loading, error }) {
+  const [query, setQuery] = useState('');
+  const [priority, setPriority] = useState('All Priorities');
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState(null);
+  const [quantities, setQuantities] = useState({});
+  const [workingId, setWorkingId] = useState('');
+  const [notice, setNotice] = useState('');
+  const pending = requests.filter((request) => request.status === REQUEST_STATUS.PENDING_HEAD_APPROVAL);
+  const filteredRequests = useMemo(() => pending.filter((request) => {
+    const text = `${request.requestId} ${request.requester?.name || ''} ${request.department || ''} ${request.items?.map((line) => line.item?.name).join(' ') || ''}`.toLowerCase();
+    return text.includes(query.toLowerCase()) && (priority === 'All Priorities' || request.priority === priority);
+  }), [pending, priority, query]);
+  const pageSize = 10;
+  const pageCount = Math.max(1, Math.ceil(filteredRequests.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filteredRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const decided = requests.filter((request) => request.status !== REQUEST_STATUS.PENDING_HEAD_APPROVAL);
+  const approve = async (request, status) => {
+    const approvedQuantities = status === 'Approved' ? Object.fromEntries(request.items.map((line) => [line._id, Number(quantities[request._id]?.[line._id] ?? line.requestedQuantity)])) : {};
+    setWorkingId(request._id);
+    try {
+      const saved = await onDecision(request._id, status, approvedQuantities);
+      if (!saved) throw new Error('Decision was not saved.');
+      setNotice(`${request.requestId} ${status.toLowerCase()} successfully.`);
+      setSelected(null);
+    } catch {
+      setNotice('The decision could not be saved. Please try again.');
+    } finally {
+      setWorkingId('');
+    }
+  };
+  const updateQuantity = (requestId, lineId, value) => setQuantities((current) => ({ ...current, [requestId]: { ...(current[requestId] || {}), [lineId]: value } }));
+
+  return <div className="min-h-[calc(100vh-72px)] bg-[#fbfaff] px-5 py-6 lg:px-8"><div className="mx-auto max-w-[1280px] space-y-5">
+    <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-violet-700">Head approval workspace · {department || 'Department unavailable'}</p><h2 className="mt-1 text-2xl font-extrabold text-[#2b2050]">Pending Requests</h2><p className="mt-1 text-xs text-slate-500">Review verified requests, edit approved quantities, and record an accountable decision.</p></div><span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-2 text-[10px] font-bold text-violet-800">Live department queue</span></div>
+    {(error || notice) && <p role="status" className={`rounded-lg px-4 py-3 text-xs font-semibold ${error ? 'border border-red-200 bg-red-50 text-red-700' : 'border border-blue-200 bg-blue-50 text-blue-700'}`}>{error || notice}</p>}
+    <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><div className="rounded-xl border border-amber-200 bg-amber-50 p-4"><p className="text-[10px] font-bold uppercase text-amber-700">Needs review</p><p className="mt-2 text-3xl font-black text-amber-900">{pending.length}</p><p className="mt-1 text-[10px] text-amber-700">Verified requests</p></div><div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4"><p className="text-[10px] font-bold uppercase text-emerald-700">Approved</p><p className="mt-2 text-3xl font-black text-emerald-900">{decided.filter((request) => request.status === REQUEST_STATUS.HEAD_APPROVED).length}</p><p className="mt-1 text-[10px] text-emerald-700">In this department queue</p></div><div className="rounded-xl border border-red-200 bg-red-50 p-4"><p className="text-[10px] font-bold uppercase text-red-700">Rejected</p><p className="mt-2 text-3xl font-black text-red-900">{decided.filter((request) => request.status === REQUEST_STATUS.HEAD_REJECTED).length}</p><p className="mt-1 text-[10px] text-red-700">Recorded decisions</p></div><div className="rounded-xl border border-blue-200 bg-blue-50 p-4"><p className="text-[10px] font-bold uppercase text-blue-700">Requested units</p><p className="mt-2 text-3xl font-black text-blue-900">{pending.reduce((total, request) => total + totalQuantity(request, 'requestedQuantity'), 0)}</p><p className="mt-1 text-[10px] text-blue-700">Awaiting approval</p></div></section>
+    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="grid gap-3 lg:grid-cols-[1fr_220px_auto]"><label className="relative"><Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search request, employee, department, or item" className="h-10 w-full rounded-lg border border-slate-200 pl-9 pr-3 text-xs outline-none focus:border-violet-500" /></label><select value={priority} onChange={(event) => setPriority(event.target.value)} className="h-10 rounded-lg border border-slate-200 px-3 text-xs"><option>All Priorities</option><option>High</option><option>Medium</option><option>Low</option></select><button type="button" onClick={() => { setQuery(''); setPriority('All Priorities'); }} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-600"><Filter className="h-3.5 w-3.5" />Clear filters</button></div></section>
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-[#faf9ff] text-[10px] uppercase tracking-wide text-slate-500"><tr>{['Request', 'Requested by', 'Department', 'Materials', 'Requested', 'Approved', 'Priority', 'Action'].map((heading) => <th key={heading} className="px-3 py-3">{heading}</th>)}</tr></thead><tbody>{loading ? <tr><td colSpan="8" className="px-3 py-12 text-center text-slate-500"><Loader2 className="mx-auto h-5 w-5 animate-spin" /></td></tr> : visible.length === 0 ? <tr><td colSpan="8" className="px-3 py-12 text-center text-slate-500">No verified requests require your approval.</td></tr> : visible.map((request) => <tr key={request._id} className="border-t border-slate-100 hover:bg-violet-50/30"><td className="px-3 py-3 font-bold">{request.requestId}</td><td className="px-3 py-3">{request.requester?.name || 'Unknown'}</td><td className="px-3 py-3 text-slate-600">{request.department}</td><td className="max-w-[240px] truncate px-3 py-3">{request.items?.map((line) => line.item?.name).filter(Boolean).join(', ') || 'Material request'}</td><td className="px-3 py-3">{totalQuantity(request, 'requestedQuantity')}</td><td className="px-3 py-3">Edit in review</td><td className="px-3 py-3"><Priority value={request.priority} /></td><td className="px-3 py-3"><button type="button" onClick={() => setSelected(request)} className="inline-flex items-center gap-1 rounded-md border border-violet-200 px-3 py-2 text-[10px] font-bold text-violet-700 hover:bg-violet-50"><Eye className="h-3.5 w-3.5" />Review</button></td></tr>)}</tbody></table></div><div className="border-t border-slate-100 px-4 py-3 text-[10px] text-slate-500">Showing {visible.length} of {pending.length} requests in {department || 'your department'}</div></section>
+    {selected && <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/35 p-4" role="presentation" onClick={() => setSelected(null)}><div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="pending-review-title" onClick={(event) => event.stopPropagation()}><div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[0.15em] text-violet-700">Verified request review</p><h3 id="pending-review-title" className="mt-1 text-xl font-extrabold text-slate-900">{selected.requestId}</h3><p className="mt-1 text-xs text-slate-500">{selected.requester?.name || 'Unknown'} · {selected.department} · {formatDate(selected.requestDate || selected.createdAt)}</p></div><button type="button" onClick={() => setSelected(null)} aria-label="Close request review" className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button></div><div className="mt-5 overflow-x-auto"><table className="w-full min-w-[540px] text-left text-xs"><thead className="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th className="px-3 py-2">Material</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Requested</th><th className="px-3 py-2">Approved quantity</th><th className="px-3 py-2">Unit</th></tr></thead><tbody>{selected.items?.map((line) => <tr key={line._id} className="border-t border-slate-100"><td className="px-3 py-3 font-semibold">{line.item?.name || 'Unknown item'}</td><td className="px-3 py-3">{line.item?.materialType || 'Unknown'}</td><td className="px-3 py-3">{line.requestedQuantity}</td><td className="px-3 py-3"><label className="sr-only" htmlFor={`approved-${selected._id}-${line._id}`}>Approved quantity</label><input id={`approved-${selected._id}-${line._id}`} type="number" min="1" max={line.requestedQuantity} value={quantities[selected._id]?.[line._id] ?? line.requestedQuantity} onChange={(event) => updateQuantity(selected._id, line._id, event.target.value)} className="h-9 w-24 rounded-md border border-slate-200 px-2 text-xs" /></td><td className="px-3 py-3">{line.item?.unit || '-'}</td></tr>)}</tbody></table></div><div className="mt-6 flex flex-wrap justify-end gap-2"><button type="button" disabled={workingId === selected._id} onClick={() => void approve(selected, 'Rejected')} className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-4 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"><X className="h-4 w-4" />Reject request</button><button type="button" disabled={workingId === selected._id} onClick={() => void approve(selected, 'Approved')} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{workingId === selected._id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}Approve request</button></div></div></div>}
+    <DashboardPagination page={currentPage} pageCount={pageCount} total={filteredRequests.length} pageSize={pageSize} onPageChange={setPage} />
+  </div></div>;
+}

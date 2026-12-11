@@ -1,0 +1,61 @@
+import { useEffect, useMemo, useState } from 'react';
+import { BarChart3, Boxes, CalendarDays, CheckCircle2, ClipboardList, Download, Package, RefreshCw, ShieldAlert, Users } from 'lucide-react';
+import reportService from '../../services/reportService';
+
+const responseData = (response) => response?.data?.data ?? response?.data ?? {};
+const errorMessage = (error) => error?.response?.data?.message || error?.response?.data?.error || 'Report data could not be loaded.';
+const monthLabel = (value) => value ? new Date(`${value}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '-';
+const shortLabel = (value) => value?.length > 14 ? `${value.slice(0, 14)}...` : value;
+
+function Stat({ title, value, subtitle, tone, Icon }) {
+  return <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start justify-between"><div><p className={`text-[10px] font-bold ${tone}`}>{title}</p><p className="mt-2 text-2xl font-extrabold text-slate-900">{value}</p><p className="mt-1 text-[10px] text-slate-500">{subtitle}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-lg bg-slate-50 ${tone}`}><Icon className="h-5 w-5" /></span></div></div>;
+}
+
+function ChartCard({ title, children }) {
+  return <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><h3 className="text-xs font-extrabold">{title}</h3>{children}</section>;
+}
+
+export default function ClerkReportsView() {
+  const [filters, setFilters] = useState({ startDate: '', endDate: '', department: '' });
+  const [report, setReport] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const loadReport = async () => {
+    setBusy(true); setError(''); setNotice('');
+    try { setReport(responseData(await reportService.summary(filters))); } catch (reportError) { setError(errorMessage(reportError)); } finally { setBusy(false); }
+  };
+  useEffect(() => { loadReport(); }, []);
+
+  const data = report || {};
+  const summary = data.summary || {};
+  const requests = data.requests || [];
+  const transactions = data.transactions || [];
+  const stock = data.stockStatus || [];
+  const lowStock = data.lowStock || [];
+  const assets = data.assets || [];
+  const activity = data.activity || [];
+  const requestStatus = data.requestStatus || {};
+  const departmentUsage = data.departmentUsage || {};
+  const monthlyTransactions = data.monthly?.transactions || [];
+  const departmentOptions = Object.keys(departmentUsage).sort();
+  const approvedCount = ['approved_head', 'authorized', 'assigned', 'ready', 'partially_issued', 'issued', 'transaction_recorded', 'completed'].reduce((total, status) => total + (requestStatus[status] || 0), 0);
+  const pendingCount = ['draft', 'submitted', 'pending_clerk_verification', 'pending_authorization'].reduce((total, status) => total + (requestStatus[status] || 0), 0);
+  const rejectedCount = (requestStatus.rejected_head || 0) + (requestStatus.cancelled || 0);
+  const returnedCount = requestStatus.returned_for_correction || 0;
+  const consumableUsage = transactions.filter((transaction) => transaction.item?.materialType === 'consumable' && transaction.transactionType === 'out').reduce((total, transaction) => total + (transaction.quantity || 0), 0);
+  const nonConsumableAssignments = assets.filter((asset) => asset.status === 'assigned').length;
+  const itemUsage = useMemo(() => Object.values(transactions.reduce((result, transaction) => { if (transaction.transactionType === 'out') { const key = transaction.item?.name || transaction.item?.code || 'Unknown item'; result[key] = (result[key] || 0) + (transaction.quantity || 0); } return result; }, {})).sort((left, right) => right - left).slice(0, 5), [transactions]);
+  const topItems = useMemo(() => { const result = {}; transactions.forEach((transaction) => { if (transaction.transactionType === 'out') { const key = transaction.item?.name || transaction.item?.code || 'Unknown item'; result[key] = (result[key] || 0) + (transaction.quantity || 0); } }); return Object.entries(result).sort(([, left], [, right]) => right - left).slice(0, 5); }, [transactions]);
+  const maxMonthly = Math.max(...monthlyTransactions.map((entry) => entry.quantity || entry.count || 0), 1);
+  const maxItem = Math.max(...itemUsage, 1);
+
+  const updateFilter = (field, value) => setFilters((current) => ({ ...current, [field]: value }));
+  const downloadSummary = () => {
+    if (!report) return setError('Load report data before downloading a summary.');
+    const content = JSON.stringify(report, null, 2); const url = URL.createObjectURL(new Blob([content], { type: 'application/json' })); const link = window.document.createElement('a'); link.href = url; link.download = 'bdu-clerk-report-summary.json'; link.click(); URL.revokeObjectURL(url); setNotice('Current report summary download started.');
+  };
+
+  return <div className="mx-auto max-w-[1180px] space-y-4 p-4 lg:p-6"><div><p className="text-[10px] font-bold text-blue-700">Dashboard <span className="px-1 text-slate-400">/</span> Reports</p><h2 className="mt-1 text-2xl font-extrabold text-[#102b50]">Reports</h2><p className="mt-1 text-[11px] text-slate-500">Review live store activity, requests, transactions, and asset assignments.</p></div>{busy && <p className="rounded-md bg-blue-50 px-3 py-2 text-[10px] font-semibold text-blue-700" role="status">Loading report data...</p>}{error && <p className="rounded-md bg-red-50 px-3 py-2 text-[10px] font-semibold text-red-700" role="alert">{error}</p>}{!busy && !error && report && <><section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><Stat title="Stock Status Report" value={stock.length} subtitle="Inventory records" tone="text-emerald-600" Icon={BarChart3} /><Stat title="Request Status Report" value={summary.requestCount || 0} subtitle="Requests in range" tone="text-blue-600" Icon={ClipboardList} /><Stat title="Issue / Transaction Report" value={summary.transactionCount || 0} subtitle={`${summary.issuedQuantity || 0} issued units`} tone="text-purple-600" Icon={RefreshCw} /><Stat title="Consumable Usage" value={consumableUsage} subtitle="Issued consumable units" tone="text-orange-600" Icon={Package} /><Stat title="Non-consumable Assignments" value={nonConsumableAssignments} subtitle="Currently assigned assets" tone="text-cyan-600" Icon={Boxes} /><Stat title="Low Stock Alert" value={lowStock.length} subtitle="Below reorder level" tone="text-red-600" Icon={ShieldAlert} /><Stat title="Department Activity" value={Object.keys(departmentUsage).length} subtitle="Active departments" tone="text-indigo-600" Icon={Users} /><Stat title="Completed Requests" value={requestStatus.completed || 0} subtitle="Completed in range" tone="text-green-600" Icon={CalendarDays} /></section><section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><label className="text-[10px] font-bold">From date<input type="date" value={filters.startDate} onChange={(event) => updateFilter('startDate', event.target.value)} className="mt-1.5 h-9 w-40 rounded-md border border-slate-200 px-2 text-[10px]" /></label><label className="text-[10px] font-bold">To date<input type="date" value={filters.endDate} onChange={(event) => updateFilter('endDate', event.target.value)} className="mt-1.5 h-9 w-40 rounded-md border border-slate-200 px-2 text-[10px]" /></label><label className="text-[10px] font-bold">Department<select value={filters.department} onChange={(event) => updateFilter('department', event.target.value)} className="mt-1.5 h-9 w-48 rounded-md border border-slate-200 bg-white px-2 text-[10px]"><option value="">All authorized departments</option>{departmentOptions.map((department) => <option key={department} value={department}>{department}</option>)}</select></label><button type="button" onClick={loadReport} disabled={busy} className="inline-flex items-center gap-1 rounded bg-blue-600 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />Apply filters</button><button type="button" onClick={downloadSummary} className="inline-flex items-center gap-1 rounded border border-blue-200 px-3 py-2 text-[10px] font-bold text-blue-700"><Download className="h-3.5 w-3.5" />Download summary</button></div></section><section className="grid gap-4 lg:grid-cols-2"><ChartCard title="Request status distribution"><div className="mt-4 grid grid-cols-2 gap-2 text-[9px]"><p className="rounded bg-emerald-50 p-3 text-emerald-700">Approved <b className="block text-lg">{approvedCount}</b></p><p className="rounded bg-amber-50 p-3 text-amber-700">Pending <b className="block text-lg">{pendingCount}</b></p><p className="rounded bg-red-50 p-3 text-red-700">Rejected <b className="block text-lg">{rejectedCount}</b></p><p className="rounded bg-blue-50 p-3 text-blue-700">Returned <b className="block text-lg">{returnedCount}</b></p></div><p className="mt-3 text-center text-[9px] text-slate-500">Total requests: {summary.requestCount || 0}</p></ChartCard><ChartCard title="Transaction trend"><div className="mt-4 flex h-36 items-end gap-2 border-b border-l border-slate-200 px-2">{monthlyTransactions.length ? monthlyTransactions.map((entry) => <div key={entry._id} className="flex h-full flex-1 flex-col items-center justify-end"><b className="text-[8px]">{entry.quantity || entry.count || 0}</b><div className="w-full rounded-t bg-blue-600" style={{ height: `${((entry.quantity || entry.count || 0) / maxMonthly) * 90}%` }} /><span className="mt-1 text-center text-[8px] text-slate-500">{monthLabel(entry._id)}</span></div>) : <p className="m-auto text-[10px] text-slate-500">No transaction trend data for this range.</p>}</div></ChartCard><ChartCard title="Top issued items"><div className="mt-4 space-y-3">{topItems.length ? topItems.map(([name, quantity]) => <div key={name}><div className="flex justify-between text-[9px]"><span>{shortLabel(name)}</span><b>{quantity}</b></div><div className="mt-1 h-2 rounded bg-slate-100"><div className="h-2 rounded bg-blue-600" style={{ width: `${(quantity / maxItem) * 100}%` }} /></div></div>) : <p className="text-[10px] text-slate-500">No issued item data for this range.</p>}</div></ChartCard><ChartCard title="Department activity"><div className="mt-4 space-y-3">{Object.entries(departmentUsage).length ? Object.entries(departmentUsage).sort(([, left], [, right]) => right - left).map(([department, count]) => <div key={department} className="flex items-center gap-2 text-[9px]"><span className="w-32 truncate">{department}</span><div className="h-3 flex-1 rounded bg-slate-100"><div className="h-3 rounded bg-emerald-500" style={{ width: `${(count / Math.max(...Object.values(departmentUsage), 1)) * 100}%` }} /></div><b>{count}</b></div>) : <p className="text-[10px] text-slate-500">No department activity for this range.</p>}</div></ChartCard></section><section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><h3 className="text-xs font-extrabold">Recent report activity</h3>{activity.length ? <div className="mt-3 overflow-x-auto"><table className="w-full min-w-[640px] text-left text-[9px]"><thead className="bg-slate-50"><tr>{['Action', 'Entity', 'Performed by', 'Department', 'Date'].map((heading) => <th key={heading} className="px-2 py-2 font-bold">{heading}</th>)}</tr></thead><tbody>{activity.slice(0, 10).map((entry) => <tr key={entry._id} className="border-t border-slate-100"><td className="px-2 py-2 font-semibold">{entry.action || '-'}</td><td className="px-2 py-2">{entry.entity || '-'}</td><td className="px-2 py-2">{entry.actor?.name || '-'}</td><td className="px-2 py-2">{entry.actorDepartment || '-'}</td><td className="px-2 py-2">{entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '-'}</td></tr>)}</tbody></table></div> : <p className="mt-3 rounded bg-slate-50 p-4 text-center text-[10px] text-slate-500">No report activity for this range.</p>}</section>{notice && <p className="rounded-md bg-blue-50 px-3 py-2 text-[10px] font-semibold text-blue-700" role="status">{notice}</p>}</>}</div>;
+}

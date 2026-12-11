@@ -1,0 +1,55 @@
+# Dependencies
+node_modules/
+/.pnp
+.pnp.js
+
+# Environment
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+
+# Temp files
+.tmp/
+temp/
+uploads/*
+!uploads/.gitkeep
+/server/data/
+/server/uploads/
+/server/backups/
+/server/server/backups/
+/server/auth-test-output.txt
+/server/test-output.txt
+
+# Testing
+coverage/
+.nyc_output/
+
+# Misc
+*.pem
