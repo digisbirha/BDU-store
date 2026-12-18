@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Mail, Send, ShieldCheck } from 'lucide-react';
 import api from '../../services/api';
 import bduLogo from '../../assets/logo.png';
 
 export default function ForgotPasswordPage() {
+  const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -26,8 +27,12 @@ export default function ForgotPasswordPage() {
     try {
       const response = await api.post('/auth/forgot-password', { email: email.trim().toLowerCase() });
       if (response.data.resetUrl) {
-        window.location.assign(response.data.resetUrl);
-        return;
+        const resetUrl = new URL(response.data.resetUrl, window.location.origin);
+        const token = resetUrl.searchParams.get('token');
+        if (token) {
+          navigate(`/reset-password?token=${encodeURIComponent(token)}`);
+          return;
+        }
       }
       setMessage(response.data.message);
     } catch (requestError) {

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Check, Laptop, RefreshCw, X } from 'lucide-react';
 import assetService from '../../services/assetService';
 
-export default function RequesterAssetsPanel() {
+export default function RequesterAssetsPanel({ refreshToken = 0 }) {
   const [assets, setAssets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
@@ -10,30 +10,24 @@ export default function RequesterAssetsPanel() {
   const [signature, setSignature] = useState('');
   const [amount, setAmount] = useState('');
 
-  const loadAssets = async () => {
-    setLoading(true);
+  const loadAssets = useCallback(async (isActive = () => true) => {
+    if (isActive()) setLoading(true);
+    setNotice('');
     try {
       const response = await assetService.list();
-      setAssets(response.data.data || []);
-      setNotice('');
+      if (isActive()) setAssets(response.data.data || []);
     } catch (error) {
-      setNotice(error.response?.data?.message || 'Unable to load your assigned assets.');
+      if (isActive()) setNotice(error.response?.data?.message || 'Unable to load your assigned assets.');
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
-    assetService.list().then((response) => {
-      if (active) setAssets(response.data.data || []);
-    }).catch((error) => {
-      if (active) setNotice(error.response?.data?.message || 'Unable to load your assigned assets.');
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
-  }, []);
+    const timer = window.setTimeout(() => { void loadAssets(() => active); }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [loadAssets, refreshToken]);
 
   const reportLost = async (asset) => {
     const reason = window.prompt(`Why is ${asset.assetTag} being reported lost?`);

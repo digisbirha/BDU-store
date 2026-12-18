@@ -1,49 +1,31 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Bell,
   CalendarDays,
   Camera,
   Check,
   CheckCircle2,
-  ChevronDown,
-  CircleUserRound,
   FileText,
-  FileWarning,
-  LayoutDashboard,
-  LogOut,
   Mail,
   MapPin,
-  Menu,
-  Package,
   Phone,
-  Plus,
   RotateCcw,
   Save,
   ShieldCheck,
-  UserRound,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
+import { useLanguage } from '../../hooks/useLanguage';
+import useNotifications from '../../hooks/useNotifications';
 import api from '../../services/api';
 import authService from '../../services/authService';
-import notificationService from '../../services/notificationService';
-import bduLogo from '../../assets/logo.png';
+import { getMyRequests } from '../../services/requestService';
+import RequesterSidebar from '../../components/layout/RequesterSidebar';
 import RequesterPageFooter from '../../components/layout/RequesterPageFooter';
-
-const navItems = [
-  ['Dashboard', LayoutDashboard],
-  ['New Request', Plus],
-  ['My Requests', FileText],
-  ['Material Returns', RotateCcw],
-  ['Loss Reports', FileWarning],
-  ['My Approvals', ShieldCheck],
-  ['Items Catalog', Package],
-  ['Profile', UserRound],
-];
+import RequesterWorkspaceHeader from '../../components/layout/RequesterWorkspaceHeader';
+import { normalizeEthiopianPhone, validateEthiopianPhone } from '../../../../shared/ethiopianPhone.js';
 
 const tabs = ['Personal Information', 'Work Information', 'Preferences', 'Security'];
-const profileFormKey = 'bdu-profile-form';
 
 const initialForm = {
   fullName: '',
@@ -52,14 +34,13 @@ const initialForm = {
   alternateEmail: '',
   phone: '',
   birthDate: '',
-  gender: 'Female',
+  gender: '',
   language: 'English',
   employeeId: '',
   department: '',
   role: 'Requester',
-  workLocation: 'BDU Main Store',
-  approver: '',
-  memberSince: '10 February 2025',
+  workLocation: '',
+  memberSince: '',
   notificationEmail: true,
   desktopAlerts: true,
   weeklyDigest: true,
@@ -68,6 +49,57 @@ const initialForm = {
 
 const fieldClass =
   'mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-700 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100';
+
+const pendingStatuses = new Set([
+  'pending_clerk_verification',
+  'pending_head_approval',
+  'submitted',
+  'returned_for_correction',
+  'Pending Head Approval',
+  'Pending Property Admin Authorization',
+  'Pending Clerk Printing',
+  'Pending Storekeeper Processing',
+]);
+
+function toDateInput(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+}
+
+function toMemberSince(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : new Intl.DateTimeFormat('en', { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
+}
+
+function profileFormFromUser(profile) {
+  const details = profile.requesterProfile || {};
+  const preferences = profile.notificationPreferences || {};
+
+  return {
+    ...initialForm,
+    fullName: profile.name || '',
+    username: details.username || '',
+    email: profile.email || '',
+    alternateEmail: details.alternateEmail || '',
+    phone: profile.phone || '',
+    birthDate: toDateInput(details.birthDate),
+    gender: details.gender || '',
+    language: details.language || 'English',
+    employeeId: profile.employeeId || '',
+    department: profile.department || '',
+    role: profile.role || 'Requester',
+    workLocation: profile.campus || '',
+    memberSince: toMemberSince(profile.createdAt),
+    notificationEmail: preferences.email ?? false,
+    desktopAlerts: preferences.inApp ?? true,
+    weeklyDigest: preferences.weeklyDigest ?? true,
+    profileVisible: preferences.profileVisible ?? true,
+  };
+}
 
 function ActivityStat({ title, value, subtitle, icon: Icon, tone }) {
   return (
@@ -84,7 +116,10 @@ function ActivityStat({ title, value, subtitle, icon: Icon, tone }) {
 
 export default function ProfilePage() {
   const navigate = useNavigate();
-  const { user, login, logout } = useAuth();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const { user, login } = useAuth();
+  const { setLanguage } = useLanguage();
+  const { unreadCount, loading: notificationsLoading } = useNotifications({ limit: 1 });
   const [tab, setTab] = useState('Personal Information');
   const [notice, setNoticeState] = useState('');
   const [saved, setSaved] = useState(false);
@@ -92,51 +127,11 @@ export default function ProfilePage() {
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState('');
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [profilePhoto, setProfilePhoto] = useState(() => localStorage.getItem('bdu-profile-photo') || '');
-
-  const resolveStoredProfile = () => {
-    try {
-      const stored = localStorage.getItem(profileFormKey);
-      return stored ? JSON.parse(stored) : {};
-    } catch {
-      return {};
-    }
-  };
-
-  const [form, setForm] = useState(() => {
-    const stored = resolveStoredProfile();
-    return {
-      ...initialForm,
-      ...stored,
-      fullName: stored?.fullName || user?.name || '',
-      email: stored?.email || user?.email || '',
-      department: stored?.department || user?.department || '',
-      role: stored?.role || user?.role || 'Requester',
-      phone: stored?.phone || user?.phone || '',
-      memberSince: stored?.memberSince || user?.memberSince || '10 February 2025',
-    };
-  });
-
-  useEffect(() => {
-    let active = true;
-    const loadUnreadCount = async () => {
-      try {
-        const response = await notificationService.unreadCount();
-        const count = Number(response.data?.data?.count ?? response.data?.count ?? 0);
-        if (active) setUnreadCount(Number.isFinite(count) ? count : 0);
-      } catch {
-        if (active) setUnreadCount(0);
-      }
-    };
-
-    void loadUnreadCount();
-    const refreshInterval = window.setInterval(loadUnreadCount, 60000);
-    return () => {
-      active = false;
-      window.clearInterval(refreshInterval);
-    };
-  }, []);
+  const [profilePhoto, setProfilePhoto] = useState(() => user?.profilePhoto || '');
+  const [activityRequests, setActivityRequests] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(true);
+  const [activityError, setActivityError] = useState('');
+  const [form, setForm] = useState(() => profileFormFromUser(user || {}));
 
   const setNotice = (message) => {
     if (message === 'Password change flow is ready for secure account verification.') {
@@ -171,6 +166,7 @@ export default function ProfilePage() {
     setPasswordNotice('');
     try {
       const response = await authService.changePassword(passwordForm.currentPassword, passwordForm.newPassword);
+      login(response.data.user, response.data.token);
       setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
       setPasswordNotice(response.data?.message || 'Password changed successfully.');
     } catch (error) {
@@ -185,21 +181,20 @@ export default function ProfilePage() {
     setForm((current) => ({ ...current, [field]: value }));
   };
 
-  const persistForm = (nextForm) => {
-    localStorage.setItem(profileFormKey, JSON.stringify(nextForm));
-  };
-
   const updateProfilePhoto = (event) => {
+    const input = event.currentTarget;
     const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      setNoticeState('Please choose an image file.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setNoticeState('Choose a PNG, JPEG, or WebP profile image.');
+      input.value = '';
       return;
     }
 
-    if (file.size > 2 * 1024 * 1024) {
-      setNoticeState('Profile photos must be 2 MB or smaller.');
+    if (file.size > 512 * 1024) {
+      setNoticeState('Profile photos must be 512 KB or smaller.');
+      input.value = '';
       return;
     }
 
@@ -208,7 +203,12 @@ export default function ProfilePage() {
       const photo = String(reader.result);
       setProfilePhoto(photo);
       localStorage.setItem('bdu-profile-photo', photo);
-      setNoticeState('Profile photo updated on this device.');
+      window.dispatchEvent(new Event('bdu:profile-photo-updated'));
+      setNoticeState('Photo selected. Save changes to sync it to your account.');
+    };
+    reader.onerror = () => {
+      setNoticeState('The selected image could not be read. Please choose another file.');
+      input.value = '';
     };
     reader.readAsDataURL(file);
   };
@@ -216,41 +216,72 @@ export default function ProfilePage() {
   const removeProfilePhoto = () => {
     setProfilePhoto('');
     localStorage.removeItem('bdu-profile-photo');
-    setNoticeState('Profile photo removed.');
+    window.dispatchEvent(new Event('bdu:profile-photo-updated'));
+    setNoticeState('Photo removed. Save changes to update your account.');
   };
 
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
     try {
       const { data } = await api.get('/auth/me');
       if (!data?.data) return;
 
-      const nextForm = {
-        ...initialForm,
-        ...resolveStoredProfile(),
-        fullName: data.data.name || '',
-        email: data.data.email || '',
-        department: data.data.department || '',
-        role: data.data.role || 'Requester',
-        phone: data.data.phone || '',
-        employeeId: data.data.employeeId || '',
-        username: data.data.username || '',
-        memberSince: data.data.memberSince || '10 February 2025',
-      };
-
+      const nextForm = profileFormFromUser(data.data);
       login(data.data);
       setForm(nextForm);
-      persistForm(nextForm);
+      setProfilePhoto(data.data.profilePhoto || '');
+      if (data.data.profilePhoto) localStorage.setItem('bdu-profile-photo', data.data.profilePhoto);
+      else localStorage.removeItem('bdu-profile-photo');
+      window.dispatchEvent(new Event('bdu:profile-photo-updated'));
+      setLanguage(nextForm.language === 'Amharic' ? 'am' : 'en');
     } catch {
-      setNotice('Unable to load your latest profile details.');
+      setNoticeState('Unable to load your latest profile details.');
     }
-  };
+  }, [login, setLanguage]);
+
+  const loadActivity = useCallback(async () => {
+    setActivityLoading(true);
+    setActivityError('');
+    try {
+      const response = await getMyRequests();
+      setActivityRequests(Array.isArray(response.data?.data) ? response.data.data : []);
+    } catch (error) {
+      setActivityError(error.response?.data?.message || 'Account activity could not be loaded.');
+    } finally {
+      setActivityLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    void loadProfile();
-  }, []);
+    const timer = window.setTimeout(() => {
+      void loadProfile();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadProfile]);
+
+  useEffect(() => {
+    if (location.hash === '#preferences') setTab('Preferences');
+  }, [location.hash]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadActivity();
+    }, 0);
+    const interval = window.setInterval(() => {
+      void loadActivity();
+    }, 60000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
+  }, [loadActivity]);
 
   const save = async () => {
     if (saving) return;
+    const phoneError = validateEthiopianPhone(form.phone, { required: true });
+    if (phoneError) {
+      setNotice(phoneError);
+      return;
+    }
 
     setSaving(true);
     setSaved(false);
@@ -260,18 +291,34 @@ export default function ProfilePage() {
       const payload = {
         name: form.fullName,
         email: form.email,
+        phone: normalizeEthiopianPhone(form.phone),
+        campus: form.workLocation.trim(),
+        profilePhoto,
+        requesterProfile: {
+          username: form.username.trim(),
+          alternateEmail: form.alternateEmail.trim(),
+          birthDate: form.birthDate || null,
+          gender: form.gender,
+          language: form.language,
+        },
+        notificationPreferences: {
+          email: form.notificationEmail,
+          inApp: form.desktopAlerts,
+          weeklyDigest: form.weeklyDigest,
+          profileVisible: form.profileVisible,
+        },
       };
 
       const { data } = await api.patch('/auth/me', payload);
-      const nextForm = {
-        ...form,
-        fullName: data.data.name || form.fullName,
-        email: data.data.email || form.email,
-      };
+      const nextForm = profileFormFromUser(data.data);
 
-      login({ ...user, ...data.data, name: nextForm.fullName, email: nextForm.email });
-      persistForm(nextForm);
+      login(data.data);
       setForm(nextForm);
+      setProfilePhoto(data.data.profilePhoto || '');
+      if (data.data.profilePhoto) localStorage.setItem('bdu-profile-photo', data.data.profilePhoto);
+      else localStorage.removeItem('bdu-profile-photo');
+      window.dispatchEvent(new Event('bdu:profile-photo-updated'));
+      setLanguage(nextForm.language === 'Amharic' ? 'am' : 'en');
       setSaved(true);
       setNotice('Profile changes saved successfully.');
     } catch (error) {
@@ -282,29 +329,18 @@ export default function ProfilePage() {
   };
 
   const reset = () => {
-    const stored = resolveStoredProfile();
-    const nextForm = {
-      ...initialForm,
-      ...stored,
-      fullName: user?.name || stored?.fullName || '',
-      email: user?.email || stored?.email || '',
-      department: user?.department || stored?.department || '',
-      role: user?.role || stored?.role || 'Requester',
-      phone: user?.phone || stored?.phone || '',
-      memberSince: stored?.memberSince || user?.memberSince || '10 February 2025',
-    };
-
-    setForm(nextForm);
-    persistForm(nextForm);
+    void loadProfile();
     setSaved(false);
-    setNotice('Profile changes reset.');
+    setNotice('Profile changes reset from your saved account details.');
   };
 
   const selectNav = (label) => {
     if (label === 'Dashboard') navigate('/dashboard');
     if (label === 'New Request') navigate('/requests/create');
     if (label === 'My Requests') navigate('/requests/my-requests');
+    if (label === 'Request Tracking') navigate('/dashboard?section=request-tracking');
     if (label === 'Material Returns') navigate('/dashboard?section=material-returns');
+    if (label === 'Fixed Asset Returns') navigate('/dashboard?section=fixed-asset-returns');
     if (label === 'Loss Reports') navigate('/dashboard?section=loss-reports');
     if (label === 'My Approvals') navigate('/requests/my-approvals');
     if (label === 'Items Catalog') navigate('/items/catalog');
@@ -312,101 +348,30 @@ export default function ProfilePage() {
     if (label === 'Profile') window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const signOut = () => {
-    logout();
-    navigate('/login');
-  };
-
   const initials = (form.fullName || 'A').split(' ').slice(0, 2).map((part) => part[0]).join('').toUpperCase();
 
-  const summaryCards = useMemo(
-    () => [
-      { title: 'Requests', value: '18', subtitle: 'This year', icon: FileText, tone: 'bg-emerald-50 text-emerald-700' },
-      { title: 'Approvals', value: '4', subtitle: 'Awaiting review', icon: CheckCircle2, tone: 'bg-sky-50 text-sky-700' },
-      { title: 'Alerts', value: '2', subtitle: 'Need attention', icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700' },
-    ],
-    []
-  );
+  const summaryCards = useMemo(() => {
+    const pending = activityRequests.filter((request) => pendingStatuses.has(request.status)).length;
+    const loading = activityLoading || notificationsLoading;
+    return [
+      { title: 'Requests', value: loading ? '—' : activityRequests.length, subtitle: 'All time', icon: FileText, tone: 'bg-emerald-50 text-emerald-700' },
+      { title: 'Approvals', value: loading ? '—' : pending, subtitle: 'Awaiting review', icon: CheckCircle2, tone: 'bg-sky-50 text-sky-700' },
+      { title: 'Alerts', value: loading ? '—' : unreadCount, subtitle: 'Unread notifications', icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700' },
+    ];
+  }, [activityRequests, activityLoading, notificationsLoading, unreadCount]);
 
   return (
     <div className="flex min-h-screen bg-[#f8fbfa] text-slate-800">
-      <aside className="hidden w-48 shrink-0 flex-col bg-[#124a35] text-white md:flex">
-        <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
-            <img src={bduLogo} alt="BDU Logo" className="h-full w-full object-contain" />
-          </div>
-          <div>
-            <p className="text-[11px] font-bold">BDU Smart Store</p>
-            <p className="text-[10px] text-emerald-100">Management System</p>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-2 py-5">
-          {navItems.map(([label, Icon]) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => selectNav(label)}
-              className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-[11px] font-semibold ${
-                label === 'Profile' ? 'bg-[#2ca653] text-white shadow-sm' : 'text-emerald-50 hover:bg-white/10'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              {label}
-            </button>
-          ))}
-
-          <div className="my-5 border-t border-white/15" />
-
-          <button
-            type="button"
-            onClick={() => selectNav('Notifications')}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-[11px] font-semibold text-emerald-50"
-          >
-            <Bell className="h-4 w-4" />
-            Notifications
-            {unreadCount > 0 && <span className="ml-auto rounded-full bg-blue-500 px-2 py-0.5 text-[10px]">{unreadCount}</span>}
-          </button>
-        </nav>
-
-        <button type="button" onClick={signOut} className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold">
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
-      </aside>
+      <RequesterSidebar activeLabel="" onNavigate={selectNav} collapsed={sidebarCollapsed} />
 
       <main className="min-w-0 flex-1">
-        <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-9">
-          <div className="flex items-center gap-4">
-            <Menu className="h-5 w-5 text-slate-500 md:hidden" />
-            <div>
-              <p className="text-[11px] font-bold text-slate-500">User workspace</p>
-              <h1 className="text-xl font-extrabold text-[#164b37]">Profile</h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="hidden items-center gap-2 text-[10px] sm:flex">
-              <CalendarDays className="h-4 w-4 text-slate-500" />
-              <b>{new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())}</b>
-            </div>
-
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-4">
-              <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-emerald-100">
-                {profilePhoto ? (
-                  <img src={profilePhoto} alt="Profile" className="h-full w-full object-cover" />
-                ) : (
-                  <CircleUserRound className="h-5 w-5 text-emerald-700" />
-                )}
-              </div>
-              <div className="hidden text-left text-[10px] sm:block">
-                <b>{form.fullName || 'Authenticated user'}</b>
-                <p className="text-slate-500">{form.role || 'Requester'}</p>
-              </div>
-              <ChevronDown className="h-3 w-3 text-slate-500" />
-            </div>
-          </div>
-        </header>
+        <RequesterWorkspaceHeader
+          title="Profile"
+          activeLabel="Profile"
+          description="Manage your personal information and account settings."
+          onNavigate={selectNav}
+          onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
+        />
 
         <div className="mx-auto max-w-[1500px] space-y-5 p-5 lg:p-8">
           <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
@@ -448,12 +413,15 @@ export default function ProfilePage() {
                   Upload photo
                 </button>
 
-                <input id="profile-photo-input" type="file" accept="image/*" className="hidden" onChange={updateProfilePhoto} />
+                <input id="profile-photo-input" type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={updateProfilePhoto} />
 
                 <div className="mt-4">
                   <p className="text-lg font-black text-slate-900">{form.fullName || 'Authenticated user'}</p>
                   <p className="text-[11px] text-slate-500">{form.role || 'Requester'}</p>
                 </div>
+                <span className={`mt-3 rounded-full px-3 py-1 text-[10px] font-bold ${user?.isActive && (user?.status || 'active') === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                  Account {user?.status || (user?.isActive ? 'active' : 'inactive')}
+                </span>
               </div>
 
               <div className="mt-5 space-y-3 text-sm">
@@ -477,7 +445,7 @@ export default function ProfilePage() {
                   <MapPin className="h-4 w-4 text-slate-500" />
                   <div className="min-w-0">
                     <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">Location</p>
-                    <p className="truncate text-xs text-slate-700">{form.workLocation || 'BDU Main Store'}</p>
+                    <p className="truncate text-xs text-slate-700">{form.workLocation || 'Not assigned'}</p>
                   </div>
                 </div>
 
@@ -485,7 +453,7 @@ export default function ProfilePage() {
                   <CalendarDays className="h-4 w-4 text-slate-500" />
                   <div className="min-w-0">
                     <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">Member since</p>
-                    <p className="truncate text-xs text-slate-700">{form.memberSince || '10 February 2025'}</p>
+                    <p className="truncate text-xs text-slate-700">{form.memberSince || 'Not available'}</p>
                   </div>
                 </div>
               </div>
@@ -561,6 +529,7 @@ export default function ProfilePage() {
                       <div>
                         <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Gender</label>
                         <select value={form.gender} onChange={(event) => update('gender', event.target.value)} className={fieldClass}>
+                          <option value="">Select</option>
                           <option>Female</option>
                           <option>Male</option>
                           <option>Other</option>
@@ -572,8 +541,6 @@ export default function ProfilePage() {
                         <select value={form.language} onChange={(event) => update('language', event.target.value)} className={fieldClass}>
                           <option>English</option>
                           <option>Amharic</option>
-                          <option>French</option>
-                          <option>Arabic</option>
                         </select>
                       </div>
                     </div>
@@ -585,17 +552,17 @@ export default function ProfilePage() {
                     <div className="grid gap-4 lg:grid-cols-2">
                       <div>
                         <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Employee ID</label>
-                        <input value={form.employeeId} onChange={(event) => update('employeeId', event.target.value)} className={fieldClass} />
+                        <input value={form.employeeId} readOnly className={`${fieldClass} cursor-not-allowed bg-slate-50`} />
                       </div>
 
                       <div>
                         <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Department</label>
-                        <input value={form.department} onChange={(event) => update('department', event.target.value)} className={fieldClass} />
+                        <input value={form.department} readOnly className={`${fieldClass} cursor-not-allowed bg-slate-50`} />
                       </div>
 
                       <div>
                         <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Role</label>
-                        <input value={form.role} onChange={(event) => update('role', event.target.value)} className={fieldClass} />
+                        <input value={form.role} readOnly className={`${fieldClass} cursor-not-allowed bg-slate-50`} />
                       </div>
 
                       <div>
@@ -604,13 +571,8 @@ export default function ProfilePage() {
                       </div>
 
                       <div>
-                        <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Approver</label>
-                        <input value={form.approver} onChange={(event) => update('approver', event.target.value)} className={fieldClass} />
-                      </div>
-
-                      <div>
                         <label className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">Member Since</label>
-                        <input value={form.memberSince} onChange={(event) => update('memberSince', event.target.value)} className={fieldClass} />
+                        <input value={form.memberSince} readOnly className={`${fieldClass} cursor-not-allowed bg-slate-50`} />
                       </div>
                     </div>
                   </div>
@@ -739,6 +701,11 @@ export default function ProfilePage() {
           </div>
 
           <div className="grid gap-4 md:grid-cols-3">
+            {activityError && (
+              <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700 md:col-span-3">
+                {activityError}
+              </p>
+            )}
             {summaryCards.map(({ title, value, subtitle, icon: Icon, tone }) => (
               <ActivityStat key={title} title={title} value={value} subtitle={subtitle} icon={Icon} tone={tone} />
             ))}

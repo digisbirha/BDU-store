@@ -31,8 +31,10 @@ export const AuthProvider = ({ children }) => {
         if (response.data?.data) {
           localStorage.setItem('user', JSON.stringify(response.data.data));
         }
-      } catch {
-        clearSession();
+      } catch (error) {
+        if ([401, 403].includes(error?.response?.status)) {
+          clearSession();
+        }
       } finally {
         setLoading(false);
       }

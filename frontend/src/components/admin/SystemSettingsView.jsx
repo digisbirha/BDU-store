@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Activity, Bell, CalendarDays, Check, CheckCircle2, Code2, Copy, Database, Globe2, HardDrive, Info, Mail, Monitor, RefreshCw, Save, Server, Settings2, Shield, SlidersHorizontal, Store, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Bell, CalendarDays, Copy, Database, Globe2, Info, Mail, Monitor, RefreshCw, Save, Server, Settings2, Shield, SlidersHorizontal, Store, Upload } from "lucide-react";
 import bduLogo from "../../assets/logo.png";
 import StoreSettingsView from "./StoreSettingsView";
 import NotificationSettingsView from "./NotificationSettingsView";
@@ -8,7 +8,8 @@ import SecuritySettingsView from "./SecuritySettingsView";
 import BackupSettingsView from "./BackupSettingsView";
 import EmailSettingsView from "./EmailSettingsView";
 import settingsService from "../../services/settingsService";
-import dashboardService from "../../services/dashboardService";
+import { useAuth } from "../../hooks/useAuth";
+import { ROLE_PERMISSIONS } from "../../../../shared/rolePermissions.js";
 
 const systemTabs = [
   ["General Settings", Settings2],
@@ -52,73 +53,70 @@ function TextField({ label, value, onChange }) {
   return <label className="block text-[11px] font-bold text-slate-700">{label}<input value={value} onChange={onChange} className="mt-1.5 h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-normal text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" /></label>;
 }
 
-const infoRows = {
-  application: [
-    ["Application Name", "BDU Smart Store Management System"], ["Application Version", "v1.0.0"], ["Release Date", "May 10, 2025"], ["Developed By", "BDU IT Team"], ["Copyright", "© 2025 BDU. All rights reserved."], ["License", "Proprietary"], ["Website", "https://store.bdu.edu.et"], ["Support Email", "it.support@bdu.edu.et"], ["Support Phone", "+251 11 123 4567"], ["System Description", "Smart store and inventory management solution for BDU."],
-  ],
-  server: [
-    ["Runtime", "Node.js"], ["API Framework", "Express.js"], ["Frontend", "React + Vite"], ["UI Framework", "Tailwind CSS"], ["Server IP Address", "localhost"], ["Server Name", "bdu-store-server"], ["Upload Max Filesize", "20M"], ["Memory Limit", "512MB"], ["Execution Time", "300 seconds"],
-  ],
-  database: [
-    ["Database", "MongoDB"], ["Database Host", "localhost"], ["Database Name", "bdu_store_db"], ["Connection Mode", "Mongoose"], ["Database Version", "MongoDB 7.x"], ["Collection Model", "Document-based"],
-  ],
-};
-
 function InfoTable({ title, Icon, rows }) {
   return <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5"><h2 className="mb-3 flex items-center gap-2 text-xs font-extrabold text-slate-800"><Icon className="h-4 w-4 text-blue-600" />{title}</h2><div className="divide-y divide-slate-100">{rows.map(([label, value]) => <div key={label} className="grid grid-cols-[minmax(105px,0.7fr)_minmax(0,1.3fr)] gap-3 py-2 text-[10px] leading-4 sm:grid-cols-[minmax(140px,0.85fr)_minmax(0,1.15fr)]"><span className="font-bold text-slate-700">{label}</span><span className={label === "Website" || label === "Support Email" ? "break-all text-blue-600" : "break-words text-slate-600"}>{value}</span></div>)}</div></section>;
 }
 
-function LegacySystemInfoView() {
-  const summary = [["System Name", "BDU Smart Store", Monitor, "bg-blue-50 text-blue-600"], ["System Version", "v1.0.0", Code2, "bg-cyan-50 text-cyan-600"], ["Database", "MongoDB 7.x", Database, "bg-emerald-50 text-emerald-600"], ["System Environment", "MERN + Vite", Server, "bg-amber-50 text-amber-600"], ["System Time", "May 11, 2025 02:36 AM", CalendarDays, "bg-violet-50 text-violet-600"]];
-  return <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-5">{summary.map(([label, value, Icon, tone]) => <div key={label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start gap-3"><span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${tone}`}><Icon className="h-5 w-5" /></span><div><p className="text-[10px] font-bold text-slate-500">{label}</p><p className="mt-1 text-xs font-extrabold text-slate-800">{value}</p><p className="mt-2 text-[9px] text-slate-500">{label === "System Name" ? "Your system name" : label === "System Version" ? "Current system version" : label === "Database" ? "Document database engine" : label === "System Environment" ? "Application stack" : "Server date & time"}</p></div></div></div>)}</div><div className="grid gap-4 2xl:grid-cols-2"><InfoTable title="Application Information" Icon={Info} rows={infoRows.application} /><InfoTable title="Server Information" Icon={Server} rows={infoRows.server} /></div><div className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr_0.95fr]"><InfoTable title="Database Information" Icon={Database} rows={infoRows.database} /><section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5"><h2 className="mb-4 flex items-center gap-2 text-xs font-extrabold text-slate-800"><HardDrive className="h-4 w-4 text-emerald-600" />System Usage</h2>{[["Disk Usage", "48%", "4.82 GB / 10 GB", "w-[48%] bg-blue-600"], ["Database Size", "128 MB", "", "w-[28%] bg-cyan-500"], ["Backup Storage Used", "2.35 GB", "of 10 GB", "w-[24%] bg-amber-500"]].map(([label, value, detail, width]) => <div key={label} className="mb-5 last:mb-0"><div className="flex justify-between text-[10px] font-bold text-slate-700"><span>{label}</span><span>{value}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${width}`} /></div>{detail && <p className="mt-1 text-[9px] text-slate-500">{detail}</p>}</div>)}<p className="mt-5 flex items-center gap-1 text-[9px] text-slate-500"><RefreshCw className="h-3 w-3" />Last updated: May 11, 2025 02:36 AM</p></section><section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5"><h2 className="mb-4 flex items-center gap-2 text-xs font-extrabold text-slate-800"><CheckCircle2 className="h-4 w-4 text-emerald-600" />System Status</h2>{[["Application Status", "Running"], ["Database Connection", "Connected"], ["Email Service", "Active"], ["Backup Service", "Active"], ["Storage Status", "Healthy"], ["License Status", "Valid"]].map(([label, value]) => <div key={label} className="flex items-center justify-between border-b border-slate-100 py-2 text-[10px] last:border-0"><span className="flex items-center gap-2 text-slate-700"><CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />{label}</span><span className="font-semibold text-slate-600">{value}</span></div>)}</section></div><div className="flex items-center gap-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-[10px] font-semibold text-blue-600"><Info className="h-4 w-4 shrink-0" />This information helps you understand your system configuration and status.</div></div>;
-}
-
-void LegacySystemInfoView;
-
 function SystemInfoView({ settings }) {
-  const [health, setHealth] = useState(null);
+  const [systemInfo, setSystemInfo] = useState(null);
   const [healthError, setHealthError] = useState("");
+  const [clipboardError, setClipboardError] = useState("");
   const [checking, setChecking] = useState(true);
   const [responseTime, setResponseTime] = useState(null);
   const [checkedAt, setCheckedAt] = useState(null);
   const [copied, setCopied] = useState(false);
+  const requestId = useRef(0);
 
   const refreshHealth = useCallback(async () => {
+    const activeRequestId = ++requestId.current;
     const startedAt = performance.now();
     setChecking(true);
     try {
-      const { data } = await dashboardService.health();
-      setHealth(data);
+      const response = await settingsService.systemInfo();
+      if (activeRequestId !== requestId.current) return;
+      setSystemInfo(response.data.data);
       setResponseTime(Math.round(performance.now() - startedAt));
       setCheckedAt(new Date());
       setHealthError("");
     } catch (requestError) {
-      setHealthError(requestError.response?.data?.message || "The system health endpoint is unavailable.");
-    } finally {
-      setChecking(false);
-    }
+      if (activeRequestId !== requestId.current) return;
+      setSystemInfo(null);
+      setHealthError(requestError.response?.data?.message || "The system diagnostics endpoint is unavailable.");
+    } finally { if (activeRequestId === requestId.current) setChecking(false); }
   }, []);
 
   useEffect(() => {
     const initialRefresh = window.setTimeout(() => void refreshHealth(), 0);
     const refreshInterval = window.setInterval(() => void refreshHealth(), 30000);
     return () => {
+      requestId.current += 1;
       window.clearTimeout(initialRefresh);
       window.clearInterval(refreshInterval);
     };
   }, [refreshHealth]);
 
-  const serverTime = health?.timestamp
-    ? new Date(health.timestamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })
+  const serverTime = systemInfo?.generatedAt
+    ? new Date(systemInfo.generatedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" })
     : "Not available";
-  const apiStatus = healthError ? "Unavailable" : health?.status || "Checking";
-  const databaseStatus = health?.database || "Unknown";
+  const apiStatus = healthError ? "Unavailable" : systemInfo?.status || "Checking";
+  const databaseStatus = systemInfo?.database?.status || "Unknown";
   const statusTone = apiStatus === "ok" ? "text-emerald-700" : apiStatus === "Checking" ? "text-amber-700" : "text-red-700";
+  const formatBytes = (value) => value === null || value === undefined ? "Unavailable" : `${(value / 1024 / 1024).toFixed(2)} MB`;
+  const formatDuration = (value) => {
+    if (!Number.isFinite(value)) return "Unavailable";
+    const days = Math.floor(value / 86400);
+    const hours = Math.floor((value % 86400) / 3600);
+    const minutes = Math.floor((value % 3600) / 60);
+    const seconds = value % 60;
+    return `${days ? `${days}d ` : ""}${hours}h ${minutes}m ${seconds}s`;
+  };
+  const runtime = systemInfo?.runtime;
   const summary = [
     ["System Name", settings?.systemName || "BDU Smart Store", Monitor, "bg-blue-50 text-blue-700"],
     ["API Status", apiStatus, Activity, `${apiStatus === "ok" ? "bg-emerald-50 text-emerald-700" : apiStatus === "Checking" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-700"}`],
     ["Database", databaseStatus, Database, databaseStatus === "connected" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"],
-    ["Environment", import.meta.env.MODE, Server, "bg-cyan-50 text-cyan-700"],
+    ["Environment", runtime?.environment || "Unavailable", Server, "bg-cyan-50 text-cyan-700"],
+    ["Server Uptime", formatDuration(runtime?.uptimeSeconds), CalendarDays, "bg-violet-50 text-violet-700"],
     ["Server Time", serverTime, CalendarDays, "bg-amber-50 text-amber-700"],
   ];
   const applicationRows = [
@@ -132,8 +130,11 @@ function SystemInfoView({ settings }) {
     ["Build mode", import.meta.env.MODE],
   ];
   const serverRows = [
-    ["API service", health?.service || "Unavailable"],
+    ["API service", systemInfo?.service || "Unavailable"],
     ["Health status", apiStatus],
+    ["Node.js version", runtime?.nodeVersion || "Unavailable"],
+    ["Operating system", runtime?.operatingSystem || "Unavailable"],
+    ["Architecture", runtime?.architecture || "Unavailable"],
     ["Health response time", responseTime === null ? "Not measured" : `${responseTime} ms`],
     ["Server timestamp", serverTime],
     ["Last checked in browser", checkedAt?.toLocaleString() || "Not checked"],
@@ -141,8 +142,17 @@ function SystemInfoView({ settings }) {
   ];
   const databaseRows = [
     ["Connection status", databaseStatus],
-    ["Reported by", "Live API health check"],
+    ["Database name", systemInfo?.database?.name || "Unavailable"],
+    ["Collections", systemInfo?.database?.collections ?? "Unavailable"],
+    ["Data size", formatBytes(systemInfo?.database?.dataSizeBytes)],
+    ["Storage size", formatBytes(systemInfo?.database?.storageSizeBytes)],
+    ["Database statistics", systemInfo?.database?.statisticsAvailable ? "Available" : systemInfo?.database?.statisticsUnavailableReason || "Not available"],
     ["Last server report", serverTime],
+  ];
+  const memoryRows = [
+    ["Resident memory", formatBytes(runtime?.memory?.rss)],
+    ["Heap used", formatBytes(runtime?.memory?.heapUsed)],
+    ["Heap allocated", formatBytes(runtime?.memory?.heapTotal)],
   ];
 
   const copyDiagnostics = async () => {
@@ -150,7 +160,9 @@ function SystemInfoView({ settings }) {
       `System: ${settings?.systemName || "BDU Smart Store"}`,
       `API status: ${apiStatus}`,
       `Database: ${databaseStatus}`,
-      `Environment: ${import.meta.env.MODE}`,
+      `Environment: ${runtime?.environment || "Unavailable"}`,
+      `Node.js: ${runtime?.nodeVersion || "Unavailable"}`,
+      `Uptime: ${formatDuration(runtime?.uptimeSeconds)}`,
       `Server time: ${serverTime}`,
       `Response time: ${responseTime === null ? "Not measured" : `${responseTime} ms`}`,
       `Web origin: ${window.location.origin}`,
@@ -158,9 +170,10 @@ function SystemInfoView({ settings }) {
     try {
       await navigator.clipboard.writeText(diagnostics);
       setCopied(true);
+      setClipboardError("");
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setHealthError("Clipboard access is unavailable in this browser.");
+      setClipboardError("Clipboard access is unavailable in this browser.");
     }
   };
 
@@ -173,40 +186,81 @@ function SystemInfoView({ settings }) {
       </div>
     </div>
     {healthError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">{healthError}</div>}
-    <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-5">{summary.map(([label, value, Icon, tone]) => <section key={label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start gap-3"><span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${tone}`}><Icon className="h-5 w-5" /></span><div className="min-w-0"><p className="text-[10px] font-bold text-slate-500">{label}</p><p className={`mt-1 break-words text-xs font-extrabold ${label === "API Status" ? statusTone : "text-slate-800"}`}>{value}</p></div></div></section>)}</div>
-    <div className="grid gap-4 2xl:grid-cols-2"><InfoTable title="Application Configuration" Icon={Info} rows={applicationRows} /><InfoTable title="API Health" Icon={Server} rows={serverRows} /></div>
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]"><InfoTable title="Database Health" Icon={Database} rows={databaseRows} /><section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5"><h2 className="mb-3 flex items-center gap-2 text-xs font-extrabold text-slate-800"><Activity className="h-4 w-4 text-blue-700" />Health check result</h2><div className="flex items-start gap-3 rounded-md border border-slate-100 bg-slate-50 p-4"><span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${apiStatus === "ok" ? "bg-emerald-500" : apiStatus === "Checking" ? "animate-pulse bg-amber-500" : "bg-red-500"}`} /><div><p className="text-xs font-bold text-slate-800">{apiStatus === "ok" ? "API and database are responding" : apiStatus === "Checking" ? "Checking API and database" : "Health check needs attention"}</p><p className="mt-1 text-[10px] leading-5 text-slate-600">{healthError || `The server reports database connectivity as ${databaseStatus}. Response time was ${responseTime === null ? "not measured" : `${responseTime} ms`}.`}</p></div></div><p className="mt-3 text-[9px] text-slate-500">Status is reported by the API health endpoint; storage capacity and database size are not exposed by the current service.</p></section></div>
+    {clipboardError && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800">{clipboardError}</div>}
+    <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-6">{summary.map(([label, value, Icon, tone]) => <section key={label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start gap-3"><span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${tone}`}><Icon className="h-5 w-5" /></span><div className="min-w-0"><p className="text-[10px] font-bold text-slate-500">{label}</p><p className={`mt-1 break-words text-xs font-extrabold ${label === "API Status" ? statusTone : "text-slate-800"}`}>{value}</p></div></div></section>)}</div>
+    <div className="grid gap-4 2xl:grid-cols-2"><InfoTable title="Application Configuration" Icon={Info} rows={applicationRows} /><InfoTable title="API Runtime" Icon={Server} rows={serverRows} /></div>
+    <div className="grid gap-4 2xl:grid-cols-2"><InfoTable title="Database Health & Statistics" Icon={Database} rows={databaseRows} /><InfoTable title="Process Memory" Icon={Activity} rows={memoryRows} /></div>
+    <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5"><h2 className="mb-3 flex items-center gap-2 text-xs font-extrabold text-slate-800"><Activity className="h-4 w-4 text-blue-700" />Health check result</h2><div className="flex items-start gap-3 rounded-md border border-slate-100 bg-slate-50 p-4"><span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${apiStatus === "ok" ? "bg-emerald-500" : apiStatus === "Checking" ? "animate-pulse bg-amber-500" : "bg-red-500"}`} /><div><p className="text-xs font-bold text-slate-800">{apiStatus === "ok" ? "API is responding" : apiStatus === "Checking" ? "Checking API and database" : "Health check needs attention"}</p><p className="mt-1 text-[10px] leading-5 text-slate-600">{healthError || `The server reports database connectivity as ${databaseStatus}. Response time was ${responseTime === null ? "not measured" : `${responseTime} ms`}.`}</p></div></div><p className="mt-3 text-[9px] text-slate-500">Database size and memory figures are live values reported by the API server.</p></section>
   </div>;
 }
 
 export default function SystemSettingsView({ propertyAdmin = false }) {
+  const { user } = useAuth();
+  const rolePermissions = ROLE_PERMISSIONS[user?.role] || [];
+  const effectivePermissions = Array.isArray(user?.permissions)
+    ? user.permissions.filter((permission) => rolePermissions.includes(permission))
+    : rolePermissions;
+  const canManageSettings = user?.role === 'admin' && effectivePermissions.includes('settings.manage');
   const [settings, setSettings] = useState(initialSettings);
+  const [savedSettings, setSavedSettings] = useState(initialSettings);
   const propertyAdminTabs = systemTabs.filter(([label]) => ["General Settings", "Store Settings", "Inventory Settings", "Notification Settings", "Backup Settings"].includes(label));
   const visibleTabs = propertyAdmin ? propertyAdminTabs : systemTabs;
   const [activeTab, setActiveTab] = useState("General Settings");
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const hasUnsavedChanges = JSON.stringify(settings) !== JSON.stringify(savedSettings);
   const update = (key) => (event) => { setSaved(false); setSettings((current) => ({ ...current, [key]: event.target.value })); };
   useEffect(() => {
     let active = true;
-    settingsService.get("general").then(({ data }) => { if (active) setSettings((current) => ({ ...current, ...data.data })); }).catch((requestError) => { if (active) setError(requestError.response?.data?.message || "Unable to load saved general settings."); }).finally(() => { if (active) setLoading(false); });
+    settingsService.get("general").then(({ data }) => {
+      if (!active) return;
+      const loadedSettings = { ...initialSettings, ...data.data };
+      setSettings(loadedSettings);
+      setSavedSettings(loadedSettings);
+    }).catch((requestError) => { if (active) setError(requestError.response?.data?.message || "Unable to load saved general settings."); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, []);
-  const saveSettings = async (event) => { event.preventDefault(); setSaved(false); setError(""); try { const response = await settingsService.update("general", settings); setSettings((current) => ({ ...current, ...response.data.data })); setSaved(true); } catch (requestError) { setError(requestError.response?.data?.message || "General settings could not be saved."); } };
+  useEffect(() => {
+    if (!hasUnsavedChanges || activeTab !== "General Settings") return undefined;
+    const warnBeforeUnload = (event) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [activeTab, hasUnsavedChanges]);
+  const saveSettings = async (event) => {
+    event.preventDefault();
+    if (!canManageSettings || !hasUnsavedChanges || saving) return;
+    setSaved(false);
+    setSaving(true);
+    setError("");
+    try {
+      const response = await settingsService.update("general", settings);
+      const savedValue = { ...settings, ...response.data.data };
+      setSettings(savedValue);
+      setSavedSettings(savedValue);
+      setSaved(true);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "General settings could not be saved.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const discardChanges = () => { setSettings(savedSettings); setError(""); setSaved(false); };
 
   return (
-    <form onSubmit={saveSettings} className="min-h-[calc(100vh-72px)] bg-[#f7faff] p-4 sm:p-5 lg:p-7">
+    <div className="min-h-[calc(100vh-72px)] bg-[#f7faff] p-4 sm:p-5 lg:p-7">
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div><div className="mb-2 flex items-center gap-2 text-[10px] font-semibold text-slate-400"><span>Dashboard</span><span>›</span><span>{propertyAdmin ? "Property Administration" : "System Settings"}</span><span>›</span><span className="text-blue-600">{activeTab}</span></div><h1 className="text-2xl font-extrabold tracking-tight text-slate-900">{propertyAdmin ? "Property Administration Settings" : activeTab}</h1><p className="mt-1 text-xs text-slate-500">{activeTab === "System Info" ? "View detailed information about your system." : propertyAdmin ? "Configure store operations, inventory controls, notifications, and backups." : "Configure general system preferences and core settings."}</p></div>
-        {activeTab !== "System Info" && <div className="flex items-center gap-3">{saved && <span className="flex items-center gap-1 text-xs font-bold text-emerald-600"><Check className="h-4 w-4" />Saved</span>}<button type="submit" disabled={loading} className="flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"><Save className="h-4 w-4" />{loading ? "Loading..." : "Save Changes"}</button></div>}
+        {activeTab === "General Settings" && !propertyAdmin && <div className="flex flex-wrap items-center gap-3">{!loading && <span className={`flex items-center gap-1.5 text-xs font-bold ${hasUnsavedChanges ? "text-amber-700" : "text-emerald-700"}`}><span className={`h-2 w-2 rounded-full ${hasUnsavedChanges ? "bg-amber-500" : "bg-emerald-500"}`} />{hasUnsavedChanges ? "Unsaved changes" : saved ? "Changes saved" : "All changes saved"}</span>}{hasUnsavedChanges && <button type="button" onClick={discardChanges} disabled={saving} className="rounded-md border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Discard</button>}<button type="submit" form="general-settings-form" disabled={loading || saving || !hasUnsavedChanges || !canManageSettings} className="flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"><Save className="h-4 w-4" />{loading ? "Loading..." : saving ? "Saving..." : "Save Changes"}</button></div>}
       </div>
+      <div className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border px-4 py-3 text-xs ${canManageSettings ? "border-blue-100 bg-blue-50/70" : "border-amber-200 bg-amber-50"}`}><Shield className={`h-4 w-4 ${canManageSettings ? "text-blue-700" : "text-amber-700"}`} /><span className="font-bold text-slate-700">Active role: {user?.role === "admin" ? "Administrator" : user?.role || "Unknown"}</span><span className="text-slate-400" aria-hidden="true">·</span><span className={`font-semibold ${canManageSettings ? "text-blue-800" : "text-amber-800"}`}>{canManageSettings ? "settings.manage enabled" : "settings.manage permission required"}</span></div>
       {error && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">{error}</div>}
 
       <div className="grid gap-4 xl:grid-cols-[180px_minmax(0,1fr)]">
-        <aside className="h-fit rounded-lg border border-slate-200 bg-white p-2 shadow-sm">{visibleTabs.map(([label, Icon]) => <button key={label} type="button" onClick={() => setActiveTab(label)} className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-xs font-semibold ${activeTab === label ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-50"}`}><Icon className="h-4 w-4 shrink-0" />{label}</button>)}</aside>
+        <aside className="h-fit rounded-lg border border-slate-200 bg-white p-2 shadow-sm" aria-label="System settings sections">{visibleTabs.map(([label, Icon]) => <button key={label} type="button" disabled={!canManageSettings} aria-current={activeTab === label ? "page" : undefined} onClick={() => setActiveTab(label)} className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50 ${activeTab === label ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-50"}`}><Icon className="h-4 w-4 shrink-0" />{label}</button>)}</aside>
 
-        {activeTab === "System Info" ? <SystemInfoView settings={settings} /> : activeTab === "Store Settings" ? <StoreSettingsView /> : activeTab === "Notification Settings" ? <NotificationSettingsView /> : activeTab === "Inventory Settings" ? <InventorySettingsView /> : activeTab === "Security Settings" ? <SecuritySettingsView /> : activeTab === "Backup Settings" ? <BackupSettingsView /> : activeTab === "Email Settings" ? <EmailSettingsView /> : <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:p-7">
+        {!canManageSettings ? <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-sm font-semibold text-amber-800">Your active role does not have permission to manage system settings.</div> : activeTab === "System Info" ? <SystemInfoView settings={settings} /> : activeTab === "Store Settings" ? <StoreSettingsView /> : activeTab === "Notification Settings" ? <NotificationSettingsView /> : activeTab === "Inventory Settings" ? <InventorySettingsView /> : activeTab === "Security Settings" ? <SecuritySettingsView /> : activeTab === "Backup Settings" ? <BackupSettingsView /> : activeTab === "Email Settings" ? <EmailSettingsView /> : <form id="general-settings-form" onSubmit={saveSettings} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:p-7">
           <div className="mb-5"><h2 className="text-base font-extrabold text-slate-800">General Settings</h2><p className="mt-1 text-xs text-slate-500">Manage basic system information and preferences.</p></div>
           <div className="grid gap-x-7 gap-y-5 lg:grid-cols-2">
             <TextField label="System Name" value={settings.systemName} onChange={update("systemName")} /><TextField label="System Short Name" value={settings.shortName} onChange={update("shortName")} />
@@ -214,12 +268,12 @@ export default function SystemSettingsView({ propertyAdmin = false }) {
             <SelectField label="Time Format" value={settings.timeFormat} onChange={update("timeFormat")} options={["12 Hour (hh:mm AM/PM)", "24 Hour (HH:mm)"]} /><SelectField label="Currency" value={settings.currency} onChange={update("currency")} options={["ETB - Ethiopian Birr", "USD - US Dollar", "EUR - Euro"]} icon={SlidersHorizontal} />
             <SelectField label="Timezone" value={settings.timezone} onChange={update("timezone")} options={["(GMT+03:00) Addis Ababa", "(GMT+00:00) UTC", "(GMT+01:00) Central European Time"]} icon={Globe2} /><SelectField label="Fiscal Year Start Month" value={settings.fiscalMonth} onChange={update("fiscalMonth")} options={["July", "January", "September"]} icon={CalendarDays} />
 
-            <div className="grid gap-5 lg:col-span-2 lg:grid-cols-2"><div><span className="block text-[11px] font-bold text-slate-700">System Logo</span><div className="mt-1.5 flex h-24 items-center gap-5 rounded-md border border-slate-200 px-4"><div className="flex h-16 w-16 items-center justify-center rounded-md bg-slate-50 p-1"><img src={bduLogo} alt="BDU Smart Store logo" className="h-full w-full object-contain" /></div><div><button type="button" className="text-xs font-bold text-slate-700 hover:text-blue-600">Click to change logo</button><small className="mt-1 block text-[10px] text-slate-500">PNG, JPG or SVG (Max. 2MB)</small></div></div></div><div><span className="block text-[11px] font-bold text-slate-700">System Favicon</span><div className="mt-1.5 flex h-24 items-center gap-5 rounded-md border border-slate-200 px-4"><div className="flex h-16 w-16 items-center justify-center rounded-md bg-slate-50 p-3"><img src={bduLogo} alt="BDU Smart Store favicon" className="h-full w-full object-contain" /></div><div><button type="button" className="text-xs font-bold text-slate-700 hover:text-blue-600">Click to change favicon</button><small className="mt-1 block text-[10px] text-slate-500">ICO, PNG (Max. 1MB)</small></div></div></div></div>
+            <div className="grid gap-5 lg:col-span-2 lg:grid-cols-2"><div><span className="block text-[11px] font-bold text-slate-700">System Logo</span><div className="mt-1.5 flex h-24 items-center gap-5 rounded-md border border-slate-200 px-4"><div className="flex h-16 w-16 items-center justify-center rounded-md bg-slate-50 p-1"><img src={bduLogo} alt="BDU Smart Store logo" className="h-full w-full object-contain" /></div><div><p className="text-xs font-bold text-slate-700">BDU Smart Store identity</p><small className="mt-1 block text-[10px] text-slate-500">Managed by your deployment configuration.</small></div></div></div><div><span className="block text-[11px] font-bold text-slate-700">System Favicon</span><div className="mt-1.5 flex h-24 items-center gap-5 rounded-md border border-slate-200 px-4"><div className="flex h-16 w-16 items-center justify-center rounded-md bg-slate-50 p-3"><img src={bduLogo} alt="BDU Smart Store favicon" className="h-full w-full object-contain" /></div><div><p className="text-xs font-bold text-slate-700">Browser icon</p><small className="mt-1 block text-[10px] text-slate-500">Managed by your deployment configuration.</small></div></div></div></div>
             <label className="block text-[11px] font-bold text-slate-700 lg:col-span-2">Footer Text<input value={settings.footerText} onChange={update("footerText")} className="mt-1.5 h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-normal text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" /><small className="mt-1 block text-[10px] font-normal text-slate-500">This text will be displayed in the system footer.</small></label>
           </div>
           <div className="mt-5 flex items-center gap-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-[10px] font-semibold text-blue-600"><Info className="h-4 w-4 shrink-0" />These settings apply across the entire system.</div>
-        </section>}
+        </form>}
       </div>
-    </form>
+    </div>
   );
 }

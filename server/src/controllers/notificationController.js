@@ -9,11 +9,13 @@ export const getNotifications = async (req, res, next) => {
     const filter = notificationQuery(req);
     if (req.query.read === 'true' || req.query.read === 'false') filter.read = req.query.read === 'true';
     if (req.query.type?.trim()) filter.type = req.query.type.trim();
+    if (req.query.requestId?.trim()) filter.request = req.query.requestId.trim();
     if (req.query.search?.trim()) {
       const escaped = req.query.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       filter.$or = [{ title: { $regex: escaped, $options: 'i' } }, { message: { $regex: escaped, $options: 'i' } }, { type: { $regex: escaped, $options: 'i' } }];
     }
     const [notifications, total] = await Promise.all([Notification.find(filter)
+      .populate('sender', 'name role employeeId')
       .populate('request', 'requestCode requestTitle status')
       .populate('asset', 'assetTag status condition')
       .populate('transaction', 'transactionNumber documentNumber transactionType quantity')

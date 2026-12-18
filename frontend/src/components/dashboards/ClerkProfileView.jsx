@@ -3,7 +3,7 @@ import { Bell, Camera, Check, Eye, EyeOff, KeyRound, Save, ShieldCheck, UserRoun
 import { useAuth } from "../../hooks/useAuth";
 import authService from "../../services/authService";
 import ClerkProfileAvatar from "./ClerkProfileAvatar";
-import { getStoredPhoto } from "./clerkProfilePhoto";
+import { normalizeEthiopianPhone, validateEthiopianPhone } from "../../../../shared/ethiopianPhone.js";
 
 const PROFILE_SETTINGS_KEY = "clerkProfileSettings";
 
@@ -84,13 +84,21 @@ export default function ClerkProfileView({ displayName }) {
 
   const saveProfile = async (event) => {
     event.preventDefault();
+    const phoneError = validateEthiopianPhone(profile.phone);
+    if (phoneError) {
+      setError(phoneError);
+      return;
+    }
     setSaving(true);
     setError("");
+    const phone = normalizeEthiopianPhone(profile.phone);
     try {
-      const response = await authService.updateProfile({ name: profile.name, email: profile.email, phone: profile.phone, profilePhoto: getStoredPhoto() });
+      const response = await authService.updateProfile({ name: profile.name, email: profile.email, phone });
       const updatedUser = response.data?.data;
       if (updatedUser) login(updatedUser);
-      localStorage.setItem(PROFILE_SETTINGS_KEY, JSON.stringify(profile));
+      const updatedProfile = { ...profile, phone };
+      setProfile(updatedProfile);
+      localStorage.setItem(PROFILE_SETTINGS_KEY, JSON.stringify(updatedProfile));
       setSaved(true);
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Profile changes could not be saved.");
@@ -106,13 +114,13 @@ export default function ClerkProfileView({ displayName }) {
           <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-700">Dashboard <span className="px-1 text-slate-400">›</span> Profile</p>
           <div className="mt-1 flex flex-wrap items-end justify-between gap-3">
             <div><h1 className="text-2xl font-extrabold tracking-tight text-[#102b50]">Profile</h1><p className="mt-1 text-xs text-slate-500">Keep your Clerk identity and workspace preferences up to date.</p></div>
-            {saved && <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700"><Check className="h-4 w-4" />Saved locally</span>}
+            {saved && <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700"><Check className="h-4 w-4" />Saved to account</span>}
           </div>
         </div>
         {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{error}</p>}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="bg-[#062b58] px-5 py-6 text-white sm:px-7">
-            <div className="flex flex-wrap items-center gap-4"><ClerkProfileAvatar displayName={resolvedDisplayName} className="h-20 w-20 border-white/40 bg-white/15 text-lg text-white" /><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-200">Clerk workspace</p><h2 className="mt-1 text-xl font-extrabold">{resolvedDisplayName}</h2><p className="mt-1 text-xs text-blue-100">Choose a local image, then save your profile to sync it securely.</p><button type="button" onClick={editPhoto} className="mt-3 inline-flex items-center gap-2 rounded-lg border border-white/30 px-3 py-2 text-[10px] font-bold text-white hover:bg-white/10"><Camera className="h-3.5 w-3.5" />Edit photo</button></div></div>
+            <div className="flex flex-wrap items-center gap-4"><ClerkProfileAvatar displayName={resolvedDisplayName} className="h-20 w-20 border-white/40 bg-white/15 text-lg text-white" /><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-200">Clerk workspace</p><h2 className="mt-1 text-xl font-extrabold">{resolvedDisplayName}</h2><p className="mt-1 text-xs text-blue-100">Profile image changes save to your account immediately.</p><button type="button" onClick={editPhoto} className="mt-3 inline-flex items-center gap-2 rounded-lg border border-white/30 px-3 py-2 text-[10px] font-bold text-white hover:bg-white/10"><Camera className="h-3.5 w-3.5" />Edit photo</button></div></div>
           </div>
           <div className="grid gap-6 p-5 sm:p-7 lg:grid-cols-[1fr_0.8fr]">
             <div className="space-y-4"><div className="flex items-center gap-2 border-b border-slate-100 pb-3 text-sm font-extrabold text-slate-800"><UserRound className="h-4 w-4 text-blue-700" />Personal details</div><Field label="Full name" value={profile.name} onChange={update("name")} disabled /><Field label="Work email" value={profile.email} onChange={update("email")} type="email" /><Field label="Phone number" value={profile.phone} onChange={update("phone")} type="tel" /></div>

@@ -6,10 +6,11 @@ import {
   getBackupDetails,
 } from '../services/backupService.js';
 import { restoreBackup, getRestoreHistory } from '../services/restoreService.js';
+import User from '../models/User.js';
 
 export const createBackupController = async (req, res, next) => {
   try {
-    const { backupType = 'MANUAL', compressed = true, encrypted = true, retentionDays = 30 } = req.body;
+    const { backupType = 'MANUAL', compressed = false, encrypted = false, retentionDays = 30 } = req.body;
 
     const backup = await createBackup(req.user, {
       backupType,
@@ -101,7 +102,12 @@ export const restoreBackupController = async (req, res, next) => {
       });
     }
 
-    const result = await restoreBackup(req.params.backupId, req.user, {
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user || !(await user.matchPassword(confirmPassword))) {
+      return res.status(401).json({ success: false, message: 'The administrator password is incorrect.' });
+    }
+
+    const result = await restoreBackup(req.params.backupId, user, {
       targetDatabase,
     });
 

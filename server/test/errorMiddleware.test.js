@@ -88,6 +88,17 @@ test('locale middleware translates API messages and preserves structured respons
     assetRes.json({ success: false, message: 'Requester signature is required.', data: { assetTag: 'AST-010' } });
   });
   assert.equal(assetResponse.message, 'የጠያቂው ፊርማ ያስፈልጋል።');
+
+  let attachmentResponse;
+  const attachmentRes = {
+    statusCode: 413,
+    set() { return this; },
+    json(body) { attachmentResponse = body; return this; },
+  };
+  localeMiddleware({ headers: { 'x-language': 'am' } }, attachmentRes, () => {
+    attachmentRes.json({ success: false, message: 'Attachments must be 15 MB or smaller.' });
+  });
+  assert.equal(attachmentResponse.message, 'የተያያዙ ፋይሎች 15 MB ወይም ከዚያ በታች መሆን አለባቸው።');
   assert.deepEqual(assetResponse.data, { assetTag: 'AST-010' });
 });
 

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 260" fill="none">
+  <defs>
+    <linearGradient id="shell" x1="86" y1="49" x2="226" y2="188" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".58" stop-color="#dff4ff"/>
+      <stop offset="1" stop-color="#9bdcff"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="131" y1="22" x2="207" y2="229" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#55d7ff"/>
+      <stop offset="1" stop-color="#0872df"/>
+    </linearGradient>
+    <linearGradient id="visor" x1="112" y1="79" x2="211" y2="139" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#092b5a"/>
+      <stop offset="1" stop-color="#075083"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="matrix(0 104 -130 0 157 128)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a7efff" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#a7efff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="42" y="12" width="236" height="244" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+  <ellipse cx="160" cy="231" fill="#042d71" fill-opacity=".27" filter="url(#shadow)" rx="91" ry="15"/>
+  <circle cx="160" cy="129" r="124" fill="url(#glow)"/>
+  <path d="M159 32v17" stroke="#d8f8ff" stroke-linecap="round" stroke-width="8"/>
+  <circle cx="159" cy="25" r="10" fill="#ffd66b" stroke="#fff" stroke-width="4"/>
+  <path d="M83 183c0-22 18-40 40-40h76c22 0 40 18 40 40v31H83v-31Z" fill="url(#shell)" stroke="#fff" stroke-width="5"/>
+  <path d="M108 178c0-8 7-15 15-15h76c8 0 15 7 15 15v31h-106v-31Z" fill="#0b438d"/>
+  <path d="M129 187h62" stroke="#8beaff" stroke-linecap="round" stroke-width="5"/>
+  <rect x="136" y="189" width="48" height="18" rx="9" fill="url(#blue)" stroke="#bcefff" stroke-width="2"/>
+  <text x="160" y="202" fill="#fff" font-family="Arial, sans-serif" font-size="9" font-weight="800" text-anchor="middle">BDU</text>
+  <path d="m93 160-19 20v20l22 10" stroke="#c7edff" stroke-linecap="round" stroke-linejoin="round" stroke-width="12"/>
+  <path d="m227 160 19 20v20l-22 10" stroke="#c7edff" stroke-linecap="round" stroke-linejoin="round" stroke-width="12"/>
+  <path d="M78 207c-7 0-13-6-13-13s6-13 13-13 13 6 13 13-6 13-13 13Zm164 0c7 0 13-6 13-13s-6-13-13-13-13 6-13 13 6 13 13 13Z" fill="url(#blue)" stroke="#fff" stroke-width="4"/>
+  <rect x="76" y="52" width="168" height="113" rx="39" fill="url(#shell)" stroke="#fff" stroke-width="6"/>
+  <rect x="99" y="76" width="122" height="63" rx="25" fill="url(#visor)" stroke="#5bd9ff" stroke-width="3"/>
+  <path d="M130 103c0-7 5-12 11-12s11 5 11 12v4c0 7-5 12-11 12s-11-5-11-12v-4Zm38 0c0-7 5-12 11-12s11 5 11 12v4c0 7-5 12-11 12s-11-5-11-12v-4Z" fill="#7ef0ff"/>
+  <path d="M142 128c10 6 26 6 36 0" stroke="#b4f4ff" stroke-linecap="round" stroke-width="3"/>
+  <path d="M78 91H62c-9 0-16 7-16 16v8c0 9 7 16 16 16h15m164-40h15c9 0 16 7 16 16v8c0 9-7 16-16 16h-15" fill="#53c6fb" stroke="#d8f8ff" stroke-width="5"/>
+  <path d="M126 225v11m68-11v11" stroke="#dff8ff" stroke-linecap="round" stroke-width="8"/>
+  <path d="M113 237h29m36 0h29" stroke="#55c8fa" stroke-linecap="round" stroke-width="8"/>
+  <path d="M158 174h4" stroke="#fff" stroke-linecap="round" stroke-width="2"/>
+</svg>

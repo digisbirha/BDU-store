@@ -4,14 +4,12 @@ import MaterialRequest from '../models/MaterialRequest.js';
 import Inventory from '../models/Inventory.js';
 import RequestItem from '../models/RequestItem.js';
 import Item from '../models/Item.js';
-import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
 import { ROLES } from '../config/roles.js';
-import { REQUEST_STATUSES, requireTransition } from '../utils/workflow.js';
+import { REQUEST_STATUSES, REQUEST_WORKFLOW_STATUSES, requireTransition } from '../utils/workflow.js';
 import { notifyWorkflowNotification, notifyLowStock } from '../../socket.js';
 import logger from '../utils/logger.js';
 import Document from '../models/Document.js';
-import { generateIssueSlapPDF } from '../services/pdfService.js';
 import { getSystemSetting } from '../services/systemSettingsService.js';
 
 const normalizeTransactionType = (value) => {
@@ -92,7 +90,7 @@ export const recordTransaction = async (req, res, next) => {
   const supportsTransactions = mongoose.connection.getClient().topology?.description?.type !== 'Single';
   if (supportsTransactions) session.startTransaction();
   try {
-    const { itemId, transactionType, quantity, notes, requestId } = req.body;
+    const { itemId, requestItemId, transactionType, quantity, notes, requestId } = req.body;
     const normalizedType = normalizeTransactionType(transactionType);
     if (!['ISSUE', 'RETURN', 'ADJUSTMENT'].includes(normalizedType) || !Number.isInteger(Number(quantity)) || Number(quantity) <= 0) throw Object.assign(new Error('Use a positive integer quantity and a supported ISSUE, RETURN, or ADJUSTMENT transaction type.'), { statusCode: 400 });
     if (normalizedType === 'ADJUSTMENT' && !requestId) throw Object.assign(new Error('Unlinked stock adjustments must use the inventory approval workflow.'), { statusCode: 403 });
@@ -106,18 +104,70 @@ export const recordTransaction = async (req, res, next) => {
       if (normalizedType !== 'ISSUE') throw Object.assign(new Error('Request-linked clerk transactions must be outbound ISSUE records.'), { statusCode: 400 });
       request = await MaterialRequest.findById(requestId).session(session);
       if (!request) throw Object.assign(new Error('Related request not found.'), { statusCode: 404 });
-      if (request.status !== REQUEST_STATUSES.ISSUED) throw Object.assign(new Error('Only an issued, non-rejected request can be recorded by a Clerk.'), { statusCode: 409 });
-      requestItem = await RequestItem.findOne({ request: request._id, item: itemId }).session(session);
-      if (!requestItem || item.materialType !== 'consumable' && item.materialType !== 'non_consumable' || Number(quantity) > requestItem.issuedQuantity) throw Object.assign(new Error('The transaction item and quantity do not match the issued request items.'), { statusCode: 400 });
+      if (![REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED, REQUEST_STATUSES.ISSUED].includes(request.status)) throw Object.assign(new Error('Only a physically issued request can be verified by a Clerk.'), { statusCode: 409 });
+      if (requestItemId && !mongoose.isValidObjectId(requestItemId)) throw Object.assign(new Error('requestItemId must be a valid request item identifier.'), { statusCode: 400 });
+      const requestItems = await RequestItem.find({ request: request._id, item: itemId }).session(session);
+      if (requestItemId) requestItem = requestItems.find((line) => line._id.toString() === requestItemId);
+      const requestTransactions = await StockTransaction.find({
+        reference: request._id,
+        referenceModel: 'MaterialRequest',
+        item: itemId,
+        transactionType: 'ISSUE',
+      }).sort({ transactionDate: -1 }).session(session);
+      if (!requestItemId) {
+        const linkedTransaction = requestTransactions.find((entry) => entry.requestItem && !entry.clerkVerifiedAt) || requestTransactions.find((entry) => entry.requestItem);
+        if (linkedTransaction?.requestItem) {
+          requestItem = requestItems.find((line) => line._id.toString() === linkedTransaction.requestItem.toString());
+        } else if (requestItems.length === 1) {
+          requestItem = requestItems[0];
+        } else if (requestItems.length > 1) {
+          throw Object.assign(new Error('Specify requestItemId when the request contains multiple lines for this item.'), { statusCode: 400 });
+        }
+      }
+      if (!requestItem || !['consumable', 'non_consumable'].includes(item.materialType) || Number(quantity) > requestItem.issuedQuantity) throw Object.assign(new Error('The transaction item and quantity do not match the issued request items.'), { statusCode: 400 });
+      const eligibleTransactions = requestTransactions.filter((entry) => (
+        (!entry.requestItem || entry.requestItem.toString() === requestItem._id.toString()) &&
+        entry.quantity === Number(quantity)
+      ));
+      const requestTransactionCandidate = eligibleTransactions.find((entry) => !entry.clerkVerifiedAt) || eligibleTransactions[0];
+      if (!requestTransactionCandidate) throw Object.assign(new Error('No Storekeeper stock transaction exists for this issued request item.'), { statusCode: 409 });
+      const requestTransaction = await StockTransaction.findOneAndUpdate(
+        { _id: requestTransactionCandidate._id, clerkVerifiedAt: null },
+        { $set: { clerkVerifiedBy: req.user._id, clerkVerifiedAt: new Date(), clerkNotes: String(notes || '').trim().slice(0, 500) } },
+        { new: true, session },
+      );
+      if (requestTransaction) {
+        const previousStatus = request.status;
+        if (request.status === REQUEST_STATUSES.ISSUED) {
+          const issuedLines = await RequestItem.find({ request: request._id }).session(session).select('requestedQuantity approvedQuantity issuedQuantity');
+          const fullyIssued = issuedLines.every((line) => line.issuedQuantity >= (line.approvedQuantity ?? line.requestedQuantity));
+          const nextStatus = fullyIssued ? REQUEST_STATUSES.COMPLETED : REQUEST_STATUSES.TRANSACTION_RECORDED;
+          if (fullyIssued) {
+            requireTransition(request, REQUEST_STATUSES.TRANSACTION_RECORDED, { actor: req.user });
+            requireTransition({ status: REQUEST_STATUSES.TRANSACTION_RECORDED }, REQUEST_STATUSES.COMPLETED, { actor: req.user });
+          } else {
+            requireTransition(request, nextStatus, { actor: req.user });
+          }
+          request.status = nextStatus;
+          if (fullyIssued) request.completedAt = new Date();
+        }
+        request.logs.push({ action: 'Clerk verified existing Storekeeper stock transaction', performedBy: req.user._id, fromStatus: previousStatus, toStatus: request.status, comments: requestTransaction.clerkNotes });
+        await request.save({ session });
+        await AuditLog.create([{ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: 'transaction.clerk_verified', entity: 'StockTransaction', entityId: requestTransaction._id, newValue: { clerkVerifiedBy: req.user._id, clerkVerifiedAt: requestTransaction.clerkVerifiedAt }, description: requestTransaction.clerkNotes }], { session });
+      }
+      if (supportsTransactions) await session.commitTransaction();
+      const verifiedTransaction = requestTransaction || requestTransactionCandidate;
+      logger.info('Existing request stock transaction verified by Clerk', { requestId, transactionId: verifiedTransaction._id.toString() });
+      return res.json({ success: true, data: verifiedTransaction, existing: true });
     } else if (req.user.role === ROLES.CLERK) {
       throw Object.assign(new Error('Clerks cannot record unlinked stock movements.'), { statusCode: 403 });
     } else if (item.materialType !== 'consumable') {
       throw Object.assign(new Error('Unlinked stock movements are only valid for consumable items.'), { statusCode: 400 });
     }
 
-    const inventory = request ? null : await Inventory.findOne({ item: itemId }).session(session);
-    if (!request && !inventory) throw Object.assign(new Error('Inventory record not found for this item.'), { statusCode: 404 });
-    const mutatesStock = !requestId;
+    const inventory = await Inventory.findOne({ item: itemId }).session(session);
+    if (!inventory) throw Object.assign(new Error('Inventory record not found for this item.'), { statusCode: 404 });
+    const mutatesStock = true;
     let previousQuantity = inventory?.quantityOnHand || 0;
     let newQuantity = previousQuantity;
 
@@ -143,74 +193,22 @@ export const recordTransaction = async (req, res, next) => {
       item: itemId,
       transactionType: normalizedType,
       quantity: Number(quantity),
-      quantityDelta: request ? undefined : normalizedType === 'ISSUE' ? -Number(quantity) : Number(quantity),
+      quantityDelta: normalizedType === 'ISSUE' ? -Number(quantity) : Number(quantity),
       previousQuantity,
       newQuantity,
       performedBy: req.user.id,
       notes,
-      reference: request?._id,
-      referenceModel: request ? 'MaterialRequest' : undefined,
     });
 
     await transaction.save({ session });
-
-    const issueDocument = request ? await (async () => {
-      const populatedRequest = await MaterialRequest.findById(request._id)
-        .populate('requester', 'name email employeeId department')
-        .populate('assignedStorekeeper', 'name email')
-        .populate({ path: 'items', select: 'item requestedQuantity approvedQuantity issuedQuantity', populate: { path: 'item', select: 'name code materialType' } })
-        .session(session);
-      const pdfResult = await generateIssueSlapPDF({
-        transaction,
-        request: populatedRequest,
-        requester: populatedRequest.requester,
-        storekeeper: populatedRequest.assignedStorekeeper,
-        clerk: await User.findById(req.user._id).select('name email').lean(),
-      });
-
-      return (await Document.create([{
-        documentNumber,
-        fileName: pdfResult.fileName,
-        originalName: pdfResult.fileName,
-        filePath: pdfResult.filePath,
-        fileType: pdfResult.fileType,
-        fileSize: pdfResult.fileSize,
-        reference: transaction._id,
-        referenceModel: 'StockTransaction',
-        uploadedBy: req.user._id,
-        metadata: { ...pdfResult.metadata, type: 'issue_slip', requestId: request._id, transactionNumber },
-      }], { session }))[0];
-    })() : null;
-
-    if (request) {
-      const issuedLines = await RequestItem.find({ request: request._id }).session(session).select('requestedQuantity approvedQuantity issuedQuantity');
-      const fullyIssued = issuedLines.every((line) => line.issuedQuantity >= (line.approvedQuantity ?? line.requestedQuantity));
-      const nextStatus = fullyIssued ? REQUEST_STATUSES.COMPLETED : REQUEST_STATUSES.TRANSACTION_RECORDED;
-      if (fullyIssued) {
-        requireTransition(request, REQUEST_STATUSES.TRANSACTION_RECORDED, { actor: req.user });
-        requireTransition({ status: REQUEST_STATUSES.TRANSACTION_RECORDED }, REQUEST_STATUSES.COMPLETED, { actor: req.user });
-      } else {
-        requireTransition(request, nextStatus, { actor: req.user });
-      }
-      request.status = nextStatus;
-      if (fullyIssued) request.completedAt = new Date();
-      request.logs.push({ action: 'Clerk recorded transaction', performedBy: req.user._id });
-      await request.save({ session });
-      await AuditLog.create([{ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: 'transaction.recorded', entity: 'MaterialRequest', entityId: request._id, previousValue: { status: REQUEST_STATUSES.ISSUED }, newValue: { status: request.status, transactionNumber, documentNumber, documentId: issueDocument._id }, description: notes }], { session });
-    }
-
     if (mutatesStock) {
       await AuditLog.create([{ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: `inventory.${transactionType}`, entity: 'Inventory', entityId: inventory._id, previousValue: { quantityOnHand: previousQuantity }, newValue: { quantityOnHand: newQuantity }, description: notes }], { session });
       if (newQuantity <= inventory.reorderLevel) await notifyLowStock({ ...inventory.toObject(), quantityOnHand: newQuantity });
     }
 
     if (supportsTransactions) await session.commitTransaction();
-    if (request) {
-      notifyWorkflowNotification({ type: 'transaction_recorded', title: 'Transaction recorded', message: `Transaction ${transactionNumber} for ${request.requestCode} was recorded successfully.`, userId: request.requester, roles: [ROLES.ADMIN], requestId: request._id, transactionId: transaction._id });
-      notifyWorkflowNotification({ type: 'document_generated', title: 'Issue document generated', message: `Issue document ${documentNumber} is available for ${request.requestCode}.`, userId: request.requester, requestId: request._id, transactionId: transaction._id });
-    }
     logger.info('Transaction recorded', { itemId, transactionType, quantity });
-    res.status(201).json({ success: true, data: transaction, document: issueDocument });
+    res.status(201).json({ success: true, data: transaction });
   } catch (err) {
     if (supportsTransactions) await session.abortTransaction();
     if (err.statusCode) return res.status(err.statusCode).json({ success: false, message: err.message });

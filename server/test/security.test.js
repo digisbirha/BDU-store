@@ -20,16 +20,19 @@ import MaterialReturn from '../src/models/MaterialReturn.js';
 import ConsumableLossReport from '../src/models/ConsumableLossReport.js';
 import Asset from '../src/models/Asset.js';
 import AssetReturn from '../src/models/AssetReturn.js';
+import { notifyWorkflowNotification } from '../socket.js';
 
 const baseUrl = 'http://127.0.0.1:5100/api';
 const runId = `security-${Date.now()}`;
 const users = {};
 let category;
-import { USER_STATUSES, REQUEST_STATUSES, ASSET_STATUSES } from '../src/constants/statuses.js';
+import { USER_STATUSES, REQUEST_STATUSES, REQUEST_WORKFLOW_STATUSES, ASSET_STATUSES } from '../src/constants/statuses.js';
 let item;
 let assetItem;
 let movementItem;
+let endToEndItem;
 let serverProcess;
+let supportsMongoTransactions = false;
 
 const stopServer = () => new Promise((resolve) => {
   if (!serverProcess || serverProcess.exitCode !== null) {
@@ -54,9 +57,19 @@ const request = async (path, options = {}) => {
   return { response, body };
 };
 
+const requestBinary = async (path, options = {}) => {
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  return { response, body: Buffer.from(await response.arrayBuffer()) };
+};
+
 const tokenFor = (user) => jwt.sign({ id: user._id, role: user.role, sessionVersion: user.sessionVersion || 0 }, process.env.JWT_SECRET || 'bdu_store_jwt_secret_key_2026');
 
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
+const idempotencyHeaders = (token, key) => ({ ...auth(token), 'Idempotency-Key': `${runId}-${key}` });
+const confirmPrintedRequest = (requestId, token = tokenFor(users.clerk)) => request(`/requests/${requestId}/confirm-print`, { method: 'PATCH', headers: auth(token), body: '{}' });
 const latestInventory = (body, itemId) => body.data.filter((entry) => entry.item?._id === itemId.toString()).sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())[0];
 
 test('Head authentication sessions last seven days by default without extending other roles', { concurrency: false }, () => {
@@ -85,6 +98,7 @@ test('Head authentication sessions last seven days by default without extending 
 
 before(async () => {
   await mongoose.connect(process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/bdu_store');
+  supportsMongoTransactions = mongoose.connection.getClient().topology?.description?.type !== 'Single';
   await User.deleteMany({
     $or: [
       { email: { $regex: 'security-' } },
@@ -133,10 +147,14 @@ after(async () => {
     User.deleteMany({ email: { $regex: runId } }),
     MaterialRequest.deleteMany({ _id: { $in: fixtureRequestIds } }),
     RequestItem.deleteMany({ request: { $in: fixtureRequestIds } }),
+    Notification.deleteMany({ request: { $in: fixtureRequestIds } }),
+    StockTransaction.deleteMany({ reference: { $in: fixtureRequestIds }, referenceModel: 'MaterialRequest' }),
     Inventory.deleteMany({ item: item?._id }),
     Item.deleteMany({ _id: item?._id }),
     Item.deleteMany({ _id: assetItem?._id }),
     Item.deleteMany({ _id: movementItem?._id }),
+    Item.deleteMany({ _id: endToEndItem?._id }),
+    Inventory.deleteMany({ item: endToEndItem?._id }),
     InventoryAdjustmentRequest.deleteMany({ _id: { $in: adjustmentIds } }),
     MaterialReturn.deleteMany({ _id: { $in: returnIds } }),
     ConsumableLossReport.deleteMany({ _id: { $in: lossIds } }),
@@ -160,40 +178,131 @@ test('department, role, ownership, and inactive-account isolation', { concurrenc
   const inactiveLogin = await request('/requests/my-requests', { headers: auth(tokenFor(users.inactive)) });
   assert.equal(inactiveLogin.response.status, 403);
   assert.equal(users.csHead.status, USER_STATUSES.ACTIVE);
+  assert.equal((await request('/requests/property-admin-queue', { headers: auth(tokenFor(users.admin)) })).response.status, 403);
 
+  const missingPurpose = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ items: [{ item: item._id, quantity: 1 }] }) });
+  assert.equal(missingPurpose.response.status, 400);
   const created = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ department: 'Mathematics', requestTitle: `${runId} CS fixture`, items: [{ item: item._id, quantity: 20 }] }) });
   assert.equal(created.response.status, 201, JSON.stringify(created.body));
-  assert.equal(created.body.data.status, REQUEST_STATUSES.PENDING_HEAD_APPROVAL);
+  assert.equal(created.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_HEAD_APPROVAL);
+  const duplicateSubmission = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestCode: created.body.data.requestCode, requestTitle: `${runId} duplicate fixture`, items: [{ item: item._id, quantity: 20 }] }) });
+  assert.equal(duplicateSubmission.response.status, 409);
+  assert.equal(await MaterialRequest.countDocuments({ requestCode: created.body.data.requestCode }), 1);
   assert.equal(created.body.data.responsibleHead._id.toString(), users.csHead._id.toString());
   assert.equal(created.body.data.availabilitySnapshot[0].availableToIssue, 100);
   assert.equal(created.body.data.availabilitySnapshot[0].recommendation, 'available');
   assert.equal(await Notification.countDocuments({ request: created.body.data._id, recipient: users.csHead._id }), 1);
   assert.equal(await Notification.countDocuments({ request: created.body.data._id, recipient: users.mathHead._id }), 0);
   const requestId = created.body.data._id;
-  const approved = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved' }) });
+  const submittedNotification = await Notification.findOne({ request: requestId, recipient: users.csHead._id }).lean();
+  assert.equal(submittedNotification.type, 'request_submitted');
+  assert.equal(submittedNotification.recipient.toString(), users.csHead._id.toString());
+  assert.equal(submittedNotification.sender.toString(), users.csTeacher._id.toString());
+  assert.equal(submittedNotification.read, false);
+  assert.ok(submittedNotification.createdAt);
+  assert.equal(submittedNotification.dedupeKey, `material-request:${requestId}:submitted`);
+  await Promise.all([1, 2].map(() => notifyWorkflowNotification({
+    type: 'request_submitted',
+    title: 'Request needs your approval',
+    message: `${created.body.data.requestCode} requires your department approval.`,
+    userId: users.csHead._id,
+    senderId: users.csTeacher._id,
+    requestId,
+    dedupeKey: `material-request:${requestId}:submitted`,
+  })));
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.csHead._id }), 1);
+  const notificationHistory = await request(`/notifications?requestId=${requestId}&read=false`, { headers: auth(csHeadToken) });
+  assert.equal(notificationHistory.response.status, 200);
+  const historyEntry = notificationHistory.body.data.find((entry) => entry._id === submittedNotification._id.toString());
+  assert.equal(historyEntry.sender._id, users.csTeacher._id.toString());
+  assert.equal(historyEntry.request._id, requestId.toString());
+  assert.equal(historyEntry.read, false);
+  const markedRead = await request(`/notifications/${submittedNotification._id}/read`, { method: 'PATCH', headers: auth(csHeadToken) });
+  assert.equal(markedRead.response.status, 200);
+  assert.equal(markedRead.body.data.read, true);
+  assert.ok(markedRead.body.data.readAt);
+  const readHistory = await request(`/notifications?requestId=${requestId}&read=true`, { headers: auth(csHeadToken) });
+  assert.equal(readHistory.body.data.some((entry) => entry._id === submittedNotification._id.toString()), true);
+  const lineId = created.body.data.items[0]._id;
+  assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(mathHeadToken), body: JSON.stringify({ status: 'Approved', comments: 'Wrong department.' }) })).response.status, 403);
+  assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 0 } }) })).response.status, 400);
+  assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 25 } }) })).response.status, 400);
+  const approved = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', comments: 'Approved for this department.', approvedQuantities: { [lineId]: 12 } }) });
   assert.equal(approved.response.status, 200, JSON.stringify(approved.body));
-  assert.equal(approved.body.data.status, REQUEST_STATUSES.HEAD_APPROVED);
+  assert.equal(approved.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_PROPERTY_ADMIN_AUTHORIZATION);
+  assert.equal(approved.body.data.headApprovedBy.toString(), users.csHead._id.toString());
+  assert.ok(approved.body.data.headApprovedAt);
+  assert.equal(approved.body.data.headApprovalComments, 'Approved for this department.');
   assert.equal(approved.body.data.approvalTrail.length, 1);
   assert.equal(approved.body.data.approvalTrail[0].action, 'approve');
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.propertyAdmin._id }), 1);
+  const headApprovalNotification = await Notification.findOne({ request: requestId, recipient: users.propertyAdmin._id }).lean();
+  assert.equal(headApprovalNotification.sender.toString(), users.csHead._id.toString());
+  assert.equal(headApprovalNotification.dedupeKey, `material-request:${requestId}:head-approved:property-admin`);
+  const rejectionRequest = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestTitle: `${runId} rejection fixture`, items: [{ item: item._id, quantity: 3 }] }) });
+  assert.equal(rejectionRequest.response.status, 201, JSON.stringify(rejectionRequest.body));
+  const rejectionRequestId = rejectionRequest.body.data._id;
+  const missingRejectionReason = await request(`/requests/${rejectionRequestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Rejected', comments: 'Please reconsider this later.' }) });
+  assert.equal(missingRejectionReason.response.status, 400);
+  const wrongDepartmentRejection = await request(`/requests/${rejectionRequestId}/approve`, { method: 'PATCH', headers: auth(mathHeadToken), body: JSON.stringify({ status: 'Rejected', rejectionReason: 'Wrong department.' }) });
+  assert.equal(wrongDepartmentRejection.response.status, 403);
+  const rejected = await request(`/requests/${rejectionRequestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Rejected', rejectionReason: 'The request is not sufficiently justified.', comments: 'Please revise and submit again.' }) });
+  assert.equal(rejected.response.status, 200, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.data.status, REQUEST_WORKFLOW_STATUSES.REJECTED_BY_HEAD);
+  assert.equal(rejected.body.data.headRejectedBy.toString(), users.csHead._id.toString());
+  assert.ok(rejected.body.data.headRejectedAt);
+  assert.equal(rejected.body.data.headRejectionReason, 'The request is not sufficiently justified.');
+  assert.equal(rejected.body.data.rejectionComments, 'The request is not sufficiently justified.');
+  assert.equal(rejected.body.data.approvalTrail[0].rejectionReason, 'The request is not sufficiently justified.');
+  assert.equal(rejected.body.data.approvalTrail[0].comments, 'Please revise and submit again.');
+  assert.equal(await Notification.countDocuments({ request: rejectionRequestId, recipient: users.csTeacher._id }), 1);
+  const headRejectionNotification = await Notification.findOne({ request: rejectionRequestId, recipient: users.csTeacher._id }).lean();
+  assert.equal(headRejectionNotification.sender.toString(), users.csHead._id.toString());
+  assert.equal(headRejectionNotification.type, 'request_rejected');
+  const propertyRejectionRequest = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestTitle: `${runId} property rejection fixture`, items: [{ item: item._id, quantity: 2 }] }) });
+  assert.equal(propertyRejectionRequest.response.status, 201, JSON.stringify(propertyRejectionRequest.body));
+  const propertyRejectionRequestId = propertyRejectionRequest.body.data._id;
+  assert.equal((await request(`/requests/${propertyRejectionRequestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', comments: 'Approved for Property Admin review.' }) })).response.status, 200);
+  const missingPropertyRejectionReason = await request(`/requests/${propertyRejectionRequestId}/reject-authorization`, { method: 'PATCH', headers: auth(propertyAdminToken), body: JSON.stringify({ comments: 'Comment without a reason.' }) });
+  assert.equal(missingPropertyRejectionReason.response.status, 400);
+  const unauthorizedPropertyRejection = await request(`/requests/${propertyRejectionRequestId}/reject-authorization`, { method: 'PATCH', headers: auth(tokenFor(users.admin)), body: JSON.stringify({ rejectionReason: 'Unauthorized action.' }) });
+  assert.equal(unauthorizedPropertyRejection.response.status, 403);
+  const propertyRejected = await request(`/requests/${propertyRejectionRequestId}/reject-authorization`, { method: 'PATCH', headers: auth(propertyAdminToken), body: JSON.stringify({ rejectionReason: 'Required procurement details are missing.', comments: 'Please attach the supporting documents.' }) });
+  assert.equal(propertyRejected.response.status, 200, JSON.stringify(propertyRejected.body));
+  assert.equal(propertyRejected.body.data.status, REQUEST_WORKFLOW_STATUSES.REJECTED_BY_PROPERTY_ADMIN);
+  assert.equal(propertyRejected.body.data.rejectionComments, 'Required procurement details are missing.');
+  assert.equal(propertyRejected.body.data.approvalTrail.at(-1).rejectionReason, 'Required procurement details are missing.');
+  assert.equal(await Notification.countDocuments({ request: propertyRejectionRequestId, recipient: users.csTeacher._id, title: 'Request rejected by Property Admin' }), 1);
+  assert.equal(await Notification.countDocuments({ request: propertyRejectionRequestId, recipient: users.csHead._id, title: 'Property Admin rejected a department request' }), 1);
+  const propertyRejectionNotification = await Notification.findOne({ request: propertyRejectionRequestId, recipient: users.csHead._id, title: 'Property Admin rejected a department request' }).lean();
+  assert.equal(propertyRejectionNotification.sender.toString(), users.propertyAdmin._id.toString());
+  const propertyHistory = await request('/requests/property-admin-history', { headers: auth(propertyAdminToken) });
+  assert.equal(propertyHistory.response.status, 200);
+  assert.ok(propertyHistory.body.data.some((entry) => entry._id === propertyRejectionRequestId));
   const shortageRequest = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestTitle: `${runId} wait for stock`, items: [{ item: item._id, quantity: 90 }] }) });
   assert.equal(shortageRequest.response.status, 201, JSON.stringify(shortageRequest.body));
-  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].reservedQuantity, 20);
-  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].availableToIssue, 80);
-  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].shortageQuantity, 10);
+  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].reservedQuantity, 12);
+  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].availableToIssue, 88);
+  assert.equal(shortageRequest.body.data.availabilitySnapshot[0].shortageQuantity, 2);
   assert.equal(shortageRequest.body.data.availabilitySnapshot[0].recommendation, 'continue_waiting_or_source');
-  const lineId = created.body.data.items[0]._id;
 
   const requesterRequests = await request('/requests/my-requests', { headers: auth(csTeacherToken) });
   assert.equal(requesterRequests.response.status, 200);
   const requesterRecord = requesterRequests.body.data.find((entry) => entry._id === requestId);
   assert.ok(requesterRecord);
-  assert.equal(requesterRecord.status, REQUEST_STATUSES.HEAD_APPROVED);
+  assert.equal(requesterRecord.status, REQUEST_WORKFLOW_STATUSES.PENDING_PROPERTY_ADMIN_AUTHORIZATION);
   assert.equal(requesterRecord.approvalTrail.length, 1);
   assert.equal(requesterRecord.approvalTrail[0].approver.toString(), users.csHead._id.toString());
+  assert.equal(requesterRecord.approvalTrail[0].comments, 'Approved for this department.');
+  const headHistory = await request('/requests/head-history', { headers: auth(csHeadToken) });
+  assert.equal(headHistory.response.status, 200);
+  assert.ok(headHistory.body.data.some((entry) => entry._id === requestId));
+  assert.ok(headHistory.body.data.some((entry) => entry._id === rejectionRequestId));
+  assert.ok(!(await request('/requests/head-history', { headers: auth(mathHeadToken) })).body.data.some((entry) => entry._id === requestId));
 
   const csRequests = await request('/requests/head-requests', { headers: auth(csHeadToken) });
   assert.equal(csRequests.response.status, 200);
-  assert.ok(csRequests.body.data.some((entry) => entry._id === requestId));
+  assert.ok(!csRequests.body.data.some((entry) => entry._id === requestId));
   const mathRequests = await request('/requests/head-requests', { headers: auth(mathHeadToken) });
   assert.equal(mathRequests.response.status, 200);
   assert.ok(!mathRequests.body.data.some((entry) => entry._id === requestId));
@@ -222,18 +331,9 @@ test('department, role, ownership, and inactive-account isolation', { concurrenc
   assert.equal(wrongApproval.response.status, 403);
   const wrongRole = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csTeacherToken), body: JSON.stringify({ status: 'Approved' }) });
   assert.equal(wrongRole.response.status, 403);
-  const zeroApproval = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 0 } }) });
-  assert.equal(zeroApproval.response.status, 400);
-
-  const excessiveApproval = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 25 } }) });
-  assert.equal(excessiveApproval.response.status, 400);
-  const approval = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 15 } }) });
-  assert.equal(approval.response.status, 200);
-  const revisedApproval = await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 12 }, comments: 'Adjusted to the approved department requirement.' }) });
-  assert.equal(revisedApproval.response.status, 200);
-  assert.deepEqual(revisedApproval.body.data.quantitySummary, { requestedQuantity: 20, approvedQuantity: 12, issuedQuantity: 0, remainingQuantity: 12 });
+  assert.deepEqual(approved.body.data.quantitySummary, { requestedQuantity: 20, approvedQuantity: 12, issuedQuantity: 0, remainingQuantity: 12 });
   const quantityAudit = await AuditLog.findOne({ entityId: requestId, action: 'request.quantity_approved' }).sort({ createdAt: -1 }).lean();
-  assert.equal(quantityAudit.previousValue.quantities[0].approvedQuantity, 15);
+  assert.equal(quantityAudit.previousValue.quantities[0].approvedQuantity, 0);
   assert.equal(quantityAudit.newValue.quantities[0].approvedQuantity, 12);
 
   const ownRequests = await request('/requests/my-requests', { headers: auth(csTeacherToken) });
@@ -287,7 +387,6 @@ test('persisted user permissions override role defaults', { concurrency: false }
 
 test('issue operations require assignment, approval, and bounded quantities', { concurrency: false }, async () => {
   const csTeacherToken = tokenFor(users.csTeacher);
-  const clerkToken = tokenFor(users.clerk);
   const propertyToken = tokenFor(users.propertyAdmin);
   const storeToken = tokenFor(users.storekeeper);
   const created = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestTitle: `${runId} Issue fixture`, items: [{ item: item._id, quantity: 20 }, { item: item._id, quantity: 10 }] }) });
@@ -295,58 +394,205 @@ test('issue operations require assignment, approval, and bounded quantities', { 
   const requestId = created.body.data._id;
   const lineId = created.body.data.items[0]._id;
   const secondLineId = created.body.data.items[1]._id;
+  const requestDate = new Date(created.body.data.requestDate).toISOString().slice(0, 10);
+  const trackingParams = new URLSearchParams({
+    requestNumber: created.body.data.requestCode,
+    requester: users.csTeacher.name,
+    department: users.csTeacher.department,
+    status: REQUEST_WORKFLOW_STATUSES.PENDING_HEAD_APPROVAL,
+    from: requestDate,
+    to: requestDate,
+  });
+  const requesterTracking = await request(`/requests/tracking?${trackingParams}`, { headers: auth(csTeacherToken) });
+  assert.equal(requesterTracking.response.status, 200, JSON.stringify(requesterTracking.body));
+  assert.equal(requesterTracking.body.data.requests.length, 1);
+  assert.equal(requesterTracking.body.data.requests[0]._id, requestId);
+  assert.ok(requesterTracking.body.data.statistics.totalRequests >= 1);
+  assert.ok(requesterTracking.body.data.statistics.pendingRequests >= 1);
+  const departmentHeadTracking = await request('/requests/tracking', { headers: auth(tokenFor(users.csHead)) });
+  assert.ok(departmentHeadTracking.body.data.requests.some((entry) => entry._id === requestId));
+  const otherHeadTracking = await request('/requests/tracking', { headers: auth(tokenFor(users.mathHead)) });
+  assert.ok(!otherHeadTracking.body.data.requests.some((entry) => entry._id === requestId));
+  const adminTracking = await request('/requests/tracking', { headers: auth(tokenFor(users.admin)) });
+  assert.ok(adminTracking.body.data.requests.some((entry) => entry._id === requestId));
+  for (const user of [users.propertyAdmin, users.clerk, users.storekeeper]) {
+    const tracking = await request('/requests/tracking', { headers: auth(tokenFor(user)) });
+    assert.ok(!tracking.body.data.requests.some((entry) => entry._id === requestId), `${user.role} must not see a request before its workflow stage`);
+  }
+  const clerkToken = tokenFor(users.clerk);
+  const unauthorizedQueue = await request('/requests/clerk-print-queue', { headers: auth(clerkToken) });
+  assert.ok(!unauthorizedQueue.body.data.some((entry) => entry._id === requestId));
+  assert.equal((await request('/requests/clerk-print-queue', { headers: auth(tokenFor(users.admin)) })).response.status, 403);
+  assert.equal((await request(`/requests/${requestId}`, { headers: auth(clerkToken) })).response.status, 403);
+  assert.equal((await request(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 403);
+  assert.equal((await request(`/documents?referenceId=${requestId}&referenceModel=MaterialRequest`, { headers: auth(clerkToken) })).response.status, 403);
   const csHeadToken = tokenFor(users.csHead);
   assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 12, [secondLineId]: 6 } }) })).response.status, 200);
+  const propertyTracking = await request('/requests/tracking', { headers: auth(propertyToken) });
+  assert.ok(propertyTracking.body.data.requests.some((entry) => entry._id === requestId));
+  const requestWithApprovalHistory = await request(`/requests/${requestId}`, { headers: auth(propertyToken) });
+  assert.equal(requestWithApprovalHistory.response.status, 200);
+  assert.equal(requestWithApprovalHistory.body.data.approvalTrail.length, 1);
+  assert.equal(requestWithApprovalHistory.body.data.approvalTrail[0].approver.name, users.csHead.name);
   assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(tokenFor(users.admin)), body: '{}' })).response.status, 403);
   assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(csHeadToken), body: '{}' })).response.status, 403);
-  assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: '{}' })).response.status, 200);
+  const propertyAuthorization = await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: JSON.stringify({ comments: 'Authorized for store operations.' }) });
+  assert.equal(propertyAuthorization.response.status, 200, JSON.stringify(propertyAuthorization.body));
+  assert.equal(propertyAuthorization.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_CLERK_PRINTING);
+  assert.equal(propertyAuthorization.body.data.authorizedBy.toString(), users.propertyAdmin._id.toString());
+  assert.ok(propertyAuthorization.body.data.authorizedAt);
+  assert.equal(propertyAuthorization.body.data.authorizationComments, 'Authorized for store operations.');
+  assert.equal(propertyAuthorization.body.data.approvalTrail.at(-1).role, 'property_admin');
+  assert.equal(propertyAuthorization.body.data.approvalTrail.at(-1).comments, 'Authorized for store operations.');
+  const clerkTracking = await request('/requests/tracking', { headers: auth(clerkToken) });
+  assert.ok(clerkTracking.body.data.requests.some((entry) => entry._id === requestId));
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.clerk._id, title: 'Request ready for Clerk processing' }), 1);
+  const clerkAuthorizationNotification = await Notification.findOne({ request: requestId, recipient: users.clerk._id, title: 'Request ready for Clerk processing' }).lean();
+  assert.equal(clerkAuthorizationNotification.sender.toString(), users.propertyAdmin._id.toString());
+  assert.equal(clerkAuthorizationNotification.dedupeKey, `material-request:${requestId}:property-authorized:clerks`);
   assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: '{}' })).response.status, 409);
   assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(tokenFor(users.admin)), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 403);
   assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 403);
-  assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 409);
+  assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
   const clerkQueueBeforeAssignment = await request('/requests/clerk-queue', { headers: auth(clerkToken) });
   assert.ok(clerkQueueBeforeAssignment.body.data.some((entry) => entry._id === requestId));
   const storekeeperQueueBeforeAssignment = await request('/requests/storekeeper-queue', { headers: auth(storeToken) });
   assert.ok(!storekeeperQueueBeforeAssignment.body.data.some((entry) => entry._id === requestId));
-  assert.equal((await request(`/requests/${requestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+  const prematureIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-before-clerk-confirmation'), body: JSON.stringify({ issuedQuantities: { [lineId]: 1 } }) });
+  assert.equal(prematureIssue.response.status, 403);
+  assert.equal((await confirmPrintedRequest(requestId, clerkToken)).response.status, 409);
+  const printed = await requestBinary(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' });
+  assert.equal(printed.response.status, 200);
+  assert.equal(printed.body.toString('ascii', 0, 4), '%PDF');
+  const persistedAfterPreview = await MaterialRequest.findById(requestId).select('status printedBy printedAt clerkVerifiedBy clerkVerifiedAt clerkConfirmedBy clerkConfirmedAt printPreviewedAt printDocument');
+  assert.equal(persistedAfterPreview.status, REQUEST_WORKFLOW_STATUSES.PENDING_CLERK_PRINTING);
+  assert.equal(persistedAfterPreview.printedBy, undefined);
+  assert.equal(persistedAfterPreview.printedAt, undefined);
+  assert.equal(persistedAfterPreview.clerkConfirmedBy, undefined);
+  assert.equal(persistedAfterPreview.clerkConfirmedAt, undefined);
+  assert.ok(persistedAfterPreview.printPreviewedAt);
+  assert.equal(persistedAfterPreview.printDocument, undefined);
+  const repeatPreview = await requestBinary(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' });
+  assert.equal(repeatPreview.response.status, 200);
+  assert.equal(repeatPreview.body.toString('ascii', 0, 4), '%PDF');
+  assert.equal((await MaterialRequest.findById(requestId).select('status')).status, REQUEST_WORKFLOW_STATUSES.PENDING_CLERK_PRINTING);
+  const historyBeforeConfirmation = await request('/requests/clerk-print-history', { headers: auth(clerkToken) });
+  assert.ok(!historyBeforeConfirmation.body.data.some((entry) => entry._id === requestId));
+  assert.equal((await confirmPrintedRequest(requestId, tokenFor(users.admin))).response.status, 403);
+  assert.equal((await confirmPrintedRequest(requestId, tokenFor(users.propertyAdmin))).response.status, 403);
+  assert.equal((await confirmPrintedRequest(requestId, tokenFor(users.storekeeper))).response.status, 403);
+  const confirmed = await confirmPrintedRequest(requestId, clerkToken);
+  assert.equal(confirmed.response.status, 200, JSON.stringify(confirmed.body));
+  assert.equal(confirmed.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_STOREKEEPER_PROCESSING);
+  assert.equal(confirmed.body.data.clerkConfirmedBy._id.toString(), users.clerk._id.toString());
+  assert.ok(confirmed.body.data.clerkConfirmedAt);
+  assert.equal(confirmed.body.data.printedBy.toString(), users.clerk._id.toString());
+  assert.ok(confirmed.body.data.printedAt);
+  assert.ok(confirmed.body.data.printDocument);
+  const storekeeperTracking = await request('/requests/tracking', { headers: auth(storeToken) });
+  assert.ok(storekeeperTracking.body.data.requests.some((entry) => entry._id === requestId));
+  const savedForm = await requestBinary(`/documents/${confirmed.body.data.printDocument}/download`, { headers: auth(clerkToken) });
+  assert.equal(savedForm.response.status, 200);
+  assert.equal(savedForm.body.toString('ascii', 0, 4), '%PDF');
+  await MaterialRequest.updateOne({ _id: requestId }, { $unset: { assignedStorekeeper: 1 } });
+  const unassignedStorekeeperForm = await requestBinary(`/documents/${confirmed.body.data.printDocument}/download`, { headers: auth(storeToken) });
+  assert.equal(unassignedStorekeeperForm.response.status, 403);
+  await MaterialRequest.updateOne({ _id: requestId }, { $set: { assignedStorekeeper: users.storekeeper._id } });
+  const storekeeperForm = await requestBinary(`/documents/${confirmed.body.data.printDocument}/download`, { headers: auth(storeToken) });
+  assert.equal(storekeeperForm.response.status, 200);
+  assert.equal(storekeeperForm.body.toString('ascii', 0, 4), '%PDF');
+  assert.equal((await request('/requests/storekeeper-history', { headers: auth(tokenFor(users.admin)) })).response.status, 403);
+  assert.equal((await confirmPrintedRequest(requestId, clerkToken)).response.status, 409);
+  const reprinted = await requestBinary(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' });
+  assert.equal(reprinted.response.status, 200);
+  assert.equal((await MaterialRequest.findById(requestId).select('status')).status, REQUEST_WORKFLOW_STATUSES.PENDING_STOREKEEPER_PROCESSING);
   const storekeeperQueueAfterAssignment = await request('/requests/storekeeper-queue', { headers: auth(storeToken) });
   assert.ok(storekeeperQueueAfterAssignment.body.data.some((entry) => entry._id === requestId));
+  const historyAfterConfirmation = await request('/requests/clerk-print-history', { headers: auth(clerkToken) });
+  assert.ok(historyAfterConfirmation.body.data.some((entry) => entry._id === requestId));
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.storekeeper._id, title: 'Request ready for Storekeeper processing' }), 1);
+  const clerkConfirmationNotification = await Notification.findOne({ request: requestId, recipient: users.storekeeper._id, title: 'Request ready for Storekeeper processing' }).lean();
+  assert.equal(clerkConfirmationNotification.sender.toString(), users.clerk._id.toString());
+  assert.equal(clerkConfirmationNotification.dedupeKey, `material-request:${requestId}:clerk-confirmed`);
   const assignmentAudit = await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'request.assigned' });
   assert.equal(assignmentAudit.newValue.assignedStorekeeper.toString(), users.storekeeper._id.toString());
-  assert.equal((await request(`/requests/${requestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 404);
   assert.equal((await request(`/requests/${requestId}/ready`, { method: 'PATCH', headers: auth(storeToken), body: '{}' })).response.status, 200);
-  const zeroIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 0, [secondLineId]: 4 } }) });
+  const zeroIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-partial-1'), body: JSON.stringify({ issuedQuantities: { [lineId]: 0, [secondLineId]: 4 } }) });
+  if (!supportsMongoTransactions) {
+    assert.equal(zeroIssue.response.status, 503);
+    assert.match(zeroIssue.body.message, /replica-set transactions/);
+    assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 100);
+    assert.equal(await StockTransaction.countDocuments({ reference: requestId, referenceModel: 'MaterialRequest' }), 0);
+    try {
+      await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 12 } });
+      const overStockIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-over-aggregate-stock'), body: JSON.stringify({ issuedQuantities: { [lineId]: 12, [secondLineId]: 1 } }) });
+      assert.equal(overStockIssue.response.status, 409);
+      assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 12);
+      await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 0 } });
+      const unavailableOnly = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-unavailable-only'), body: JSON.stringify({ issuedQuantities: { [lineId]: 0, [secondLineId]: 0 }, remarks: 'No stock is currently available.' }) });
+      assert.equal(unavailableOnly.response.status, 200, JSON.stringify(unavailableOnly.body));
+      assert.equal(unavailableOnly.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_STOREKEEPER_PROCESSING);
+      assert.equal(unavailableOnly.body.issuance.lines.reduce((total, line) => total + line.unavailableQuantity, 0), 18);
+      assert.equal(unavailableOnly.body.transactions.length, 0);
+      assert.equal(await StockTransaction.countDocuments({ reference: requestId, referenceModel: 'MaterialRequest' }), 0);
+    } finally {
+      await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 100 } });
+    }
+    return;
+  }
   assert.equal(zeroIssue.response.status, 200, JSON.stringify(zeroIssue.body));
-  assert.equal(zeroIssue.body.data.status, 'partially_issued');
+  assert.equal(zeroIssue.body.data.status, REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED);
   assert.equal(zeroIssue.body.data.items[0].remainingQuantity, 12);
   assert.equal(zeroIssue.body.data.items[1].remainingQuantity, 2);
-  assert.equal((await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: -1 } }) })).response.status, 400);
-  assert.equal((await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 16 } }) })).response.status, 400);
-  const partial = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 8, [secondLineId]: 0 } }) });
+  const replayedIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-partial-1'), body: JSON.stringify({ issuedQuantities: { [lineId]: 0, [secondLineId]: 4 } }) });
+  assert.equal(replayedIssue.response.status, 200);
+  assert.equal(replayedIssue.body.replayed, true);
+  const changedReplay = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-partial-1'), body: JSON.stringify({ issuedQuantities: { [lineId]: 1, [secondLineId]: 4 } }) });
+  assert.equal(changedReplay.response.status, 409);
+  assert.equal((await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-invalid-negative'), body: JSON.stringify({ issuedQuantities: { [lineId]: -1 } }) })).response.status, 400);
+  assert.equal((await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-invalid-excess'), body: JSON.stringify({ issuedQuantities: { [lineId]: 16 } }) })).response.status, 400);
+  const partial = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-partial-2'), body: JSON.stringify({ issuedQuantities: { [lineId]: 8, [secondLineId]: 0 } }) });
   assert.equal(partial.response.status, 200, JSON.stringify(partial.body));
-  assert.equal(partial.body.data.status, 'partially_issued');
+  assert.equal(partial.body.data.status, REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED);
   assert.equal(partial.body.data.items[0].remainingQuantity, 4);
   assert.equal(partial.body.data.items[1].remainingQuantity, 2);
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.csTeacher._id, type: 'request_partially_issued' }), 2);
+  assert.equal(await Notification.countDocuments({ request: requestId, recipient: users.csTeacher._id, dedupeKey: `material-request:${requestId}:issuance:${runId}-issue-partial-1:requester` }), 1);
+  const partialNotification = await Notification.findOne({ request: requestId, recipient: users.csTeacher._id, dedupeKey: `material-request:${requestId}:issuance:${runId}-issue-partial-2:requester` }).lean();
+  assert.equal(partialNotification.sender.toString(), users.storekeeper._id.toString());
+  assert.equal(partialNotification.read, false);
   const partialInventory = await request('/inventory', { headers: auth(storeToken) });
   const partialStock = latestInventory(partialInventory.body, item._id);
   assert.equal(partialStock.quantityOnHand, 88);
-  const issued = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 4, [secondLineId]: 2 } }) });
+  const issued = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-final'), body: JSON.stringify({ issuedQuantities: { [lineId]: 4, [secondLineId]: 2 } }) });
   assert.equal(issued.response.status, 200, JSON.stringify(issued.body));
-  assert.equal(issued.body.data.status, 'issued');
+  assert.equal(issued.body.data.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
   assert.equal(issued.body.data.items[0].remainingQuantity, 0);
+  const fullIssueNotification = await Notification.findOne({ request: requestId, recipient: users.csTeacher._id, type: 'request_fully_issued' }).lean();
+  assert.equal(fullIssueNotification.sender.toString(), users.storekeeper._id.toString());
+  assert.equal(fullIssueNotification.request.toString(), requestId.toString());
   const finalInventory = await request('/inventory', { headers: auth(storeToken) });
   assert.ok(latestInventory(finalInventory.body, item._id));
-  const duplicateIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 15 } }) });
+  const duplicateIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'issue-duplicate'), body: JSON.stringify({ issuedQuantities: { [lineId]: 15 } }) });
   assert.ok([400, 409].includes(duplicateIssue.response.status));
   const issueTransaction = await StockTransaction.findOne({ reference: requestId }).sort({ transactionDate: -1 });
   assert.equal(issueTransaction.previousQuantity, 84);
   assert.equal(issueTransaction.newQuantity, 82);
-  const clerkTransaction = await request('/transactions', { method: 'POST', headers: auth(tokenFor(users.clerk)), body: JSON.stringify({ itemId: item._id, transactionType: 'out', quantity: 4, requestId }) });
-  assert.equal(clerkTransaction.response.status, 201, JSON.stringify(clerkTransaction.body));
+  const clerkTransaction = await request('/transactions', { method: 'POST', headers: auth(tokenFor(users.clerk)), body: JSON.stringify({ itemId: item._id, requestItemId: lineId, transactionType: 'out', quantity: 4, requestId }) });
+  assert.equal(clerkTransaction.response.status, 200, JSON.stringify(clerkTransaction.body));
   const completedRequest = await request(`/requests/${requestId}`, { headers: auth(tokenFor(users.clerk)) });
   assert.equal(completedRequest.response.status, 200);
-  assert.equal(completedRequest.body.data.status, REQUEST_STATUSES.COMPLETED);
+  assert.equal(completedRequest.body.data.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
+  const receipt = await request(`/requests/${requestId}/receipt`, { method: 'PATCH', headers: auth(csTeacherToken), body: JSON.stringify({ notes: 'Materials checked and received.' }) });
+  assert.equal(receipt.response.status, 200, JSON.stringify(receipt.body));
+  assert.equal(receipt.body.data.status, REQUEST_WORKFLOW_STATUSES.COMPLETED);
+  for (const recipient of [users.csHead, users.propertyAdmin, users.clerk, users.storekeeper]) {
+    const completionNotification = await Notification.findOne({ request: requestId, recipient: recipient._id, type: 'request_completed' }).lean();
+    assert.ok(completionNotification, `Missing completion notification for ${recipient.role}`);
+    assert.equal(completionNotification.sender.toString(), users.csTeacher._id.toString());
+    assert.equal(completionNotification.read, false);
+    assert.ok(completionNotification.createdAt);
+  }
 
   const returnableBefore = await Inventory.findOne({ item: item._id }).lean();
   const returnRequest = await request('/returns', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestId, requestItemId: lineId, quantity: 2, condition: 'damaged', reason: 'Material returned with broken parts.' }) });
@@ -412,6 +658,307 @@ test('issue operations require assignment, approval, and bounded quantities', { 
   assert.equal(finalizedLostLine.lostQuantity, 1);
   assert.ok(await AuditLog.findOne({ entity: 'ConsumableLossReport', entityId: lossId, action: 'consumable.loss_closed' }));
   assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(tokenFor(users.propertyAdmin)), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 409);
+
+  const inventoryBeforeShortage = await Inventory.findOne({ item: item._id }).select('quantityOnHand');
+  assert.ok(inventoryBeforeShortage);
+  try {
+    await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 12 } });
+    const shortageRequest = await request('/requests', { method: 'POST', headers: auth(csTeacherToken), body: JSON.stringify({ requestTitle: `${runId} shortage fixture`, items: [{ item: item._id, quantity: 20 }] }) });
+    assert.equal(shortageRequest.response.status, 201, JSON.stringify(shortageRequest.body));
+    const shortageRequestId = shortageRequest.body.data._id;
+    const shortageLineId = shortageRequest.body.data.items[0]._id;
+    const shortageApproval = await request(`/requests/${shortageRequestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [shortageLineId]: 20 } }) });
+    assert.equal(shortageApproval.response.status, 200, JSON.stringify(shortageApproval.body));
+    assert.equal((await request(`/requests/${shortageRequestId}/authorize`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ comments: 'Approved quantity verified.' }) })).response.status, 200);
+    assert.equal((await request(`/requests/${shortageRequestId}/assign`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+    assert.equal((await requestBinary(`/requests/${shortageRequestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 200);
+    const shortageConfirmation = await confirmPrintedRequest(shortageRequestId, clerkToken);
+    assert.equal(shortageConfirmation.response.status, 200, JSON.stringify(shortageConfirmation.body));
+    const excessStockIssue = await request(`/requests/${shortageRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'shortage-issue-over-stock'), body: JSON.stringify({ issuedQuantities: { [shortageLineId]: 13 } }) });
+    assert.equal(excessStockIssue.response.status, 409);
+    const issuedAvailableStock = await request(`/requests/${shortageRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'shortage-issue-12'), body: JSON.stringify({ issuedQuantities: { [shortageLineId]: 12 }, remarks: 'Issued all available stock.' }) });
+    assert.equal(issuedAvailableStock.response.status, 200, JSON.stringify(issuedAvailableStock.body));
+    assert.equal(issuedAvailableStock.body.data.status, REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED);
+    assert.equal(issuedAvailableStock.body.data.items[0].requestedQuantity, 20);
+    assert.equal(issuedAvailableStock.body.data.items[0].approvedQuantity, 20);
+    assert.equal(issuedAvailableStock.body.data.items[0].issuedQuantity, 12);
+    assert.equal(issuedAvailableStock.body.data.items[0].remainingQuantity, 8);
+    assert.equal(issuedAvailableStock.body.issuance.lines[0].unavailableQuantity, 8);
+    const shortageTransaction = await StockTransaction.findOne({ reference: shortageRequestId, requestItem: shortageLineId });
+    assert.equal(shortageTransaction.quantity, 12);
+    assert.equal(shortageTransaction.unavailableQuantity, 8);
+    assert.equal(shortageTransaction.remarks, 'Issued all available stock.');
+    assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 0);
+
+    const shortageRecorded = await request(`/requests/${shortageRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'shortage-record-8'), body: JSON.stringify({ issuedQuantities: {}, remarks: 'Remaining eight units are unavailable.' }) });
+    assert.equal(shortageRecorded.response.status, 200, JSON.stringify(shortageRecorded.body));
+    assert.equal(shortageRecorded.body.data.status, REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED);
+    assert.equal(shortageRecorded.body.issuance.lines[0].unavailableQuantity, 8);
+    assert.equal(shortageRecorded.body.transactions.length, 0);
+    assert.equal(await StockTransaction.countDocuments({ reference: shortageRequestId }), 1);
+    assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 0);
+
+    await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 8 } });
+    const issuedRemainder = await request(`/requests/${shortageRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'shortage-issue-remainder'), body: JSON.stringify({ issuedQuantities: { [shortageLineId]: 8 }, remarks: 'Issued the replenished balance.' }) });
+    assert.equal(issuedRemainder.response.status, 200, JSON.stringify(issuedRemainder.body));
+    assert.equal(issuedRemainder.body.data.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
+    assert.equal(issuedRemainder.body.data.items[0].requestedQuantity, 20);
+    assert.equal(issuedRemainder.body.data.items[0].approvedQuantity, 20);
+    assert.equal(issuedRemainder.body.data.items[0].issuedQuantity, 20);
+    assert.equal(issuedRemainder.body.data.items[0].remainingQuantity, 0);
+    const storekeeperHistory = await request('/requests/storekeeper-history', { headers: auth(storeToken) });
+    assert.equal(storekeeperHistory.response.status, 200, JSON.stringify(storekeeperHistory.body));
+    const historicalShortageRequest = storekeeperHistory.body.data.find((entry) => entry._id === shortageRequestId);
+    assert.equal(historicalShortageRequest.issuanceHistory.length, 3);
+    assert.ok(historicalShortageRequest.issuanceHistory.some((entry) => entry.remarks === 'Remaining eight units are unavailable.'));
+  } finally {
+    await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: inventoryBeforeShortage.quantityOnHand } });
+  }
+});
+
+test('end-to-end 20-notebook workflow supports partial and remaining issuance', { concurrency: false }, async () => {
+  const requesterToken = tokenFor(users.csTeacher);
+  const headToken = tokenFor(users.csHead);
+  const propertyToken = tokenFor(users.propertyAdmin);
+  const clerkToken = tokenFor(users.clerk);
+  const storekeeperToken = tokenFor(users.storekeeper);
+
+  endToEndItem = await Item.create({
+    name: `${runId} end-to-end notebooks`,
+    code: `${runId}-e2e-notebooks`,
+    category: category._id,
+    unit: 'notebook',
+    materialType: 'consumable',
+  });
+  await Inventory.create({ item: endToEndItem._id, quantityOnHand: 100, reorderLevel: 10 });
+
+  const created = await request('/requests', {
+    method: 'POST',
+    headers: auth(requesterToken),
+    body: JSON.stringify({
+      requestTitle: `${runId} end-to-end 20 notebooks`,
+      purpose: 'Teaching and course activities.',
+      items: [{ item: endToEndItem._id, quantity: 20 }],
+    }),
+  });
+  assert.equal(created.response.status, 201, JSON.stringify(created.body));
+  const requestId = created.body.data._id;
+  const lineId = created.body.data.items[0]._id;
+  assert.equal(created.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_HEAD_APPROVAL);
+  assert.equal(created.body.data.items[0].requestedQuantity, 20);
+  assert.equal(created.body.data.responsibleHead._id.toString(), users.csHead._id.toString());
+
+  const submittedNotification = await Notification.findOne({ request: requestId, recipient: users.csHead._id, type: 'request_submitted' });
+  assert.ok(submittedNotification);
+  assert.equal(submittedNotification.sender.toString(), users.csTeacher._id.toString());
+
+  const headApproval = await request(`/requests/${requestId}/approve`, {
+    method: 'PATCH',
+    headers: auth(headToken),
+    body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 20 }, comments: 'Approved for course use.' }),
+  });
+  assert.equal(headApproval.response.status, 200, JSON.stringify(headApproval.body));
+  assert.equal(headApproval.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_PROPERTY_ADMIN_AUTHORIZATION);
+  assert.equal(headApproval.body.data.items[0].approvedQuantity, 20);
+
+  const propertyAuthorization = await request(`/requests/${requestId}/authorize`, {
+    method: 'PATCH',
+    headers: auth(propertyToken),
+    body: JSON.stringify({ comments: 'Authorized for issue.' }),
+  });
+  assert.equal(propertyAuthorization.response.status, 200, JSON.stringify(propertyAuthorization.body));
+  assert.equal(propertyAuthorization.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_CLERK_PRINTING);
+  assert.equal(propertyAuthorization.body.data.authorizedBy.toString(), users.propertyAdmin._id.toString());
+  const clerkNotification = await Notification.findOne({ request: requestId, recipient: users.clerk._id, title: 'Request ready for Clerk processing' });
+  assert.ok(clerkNotification);
+
+  const assignment = await request(`/requests/${requestId}/assign`, {
+    method: 'PATCH',
+    headers: auth(propertyToken),
+    body: JSON.stringify({ storekeeperId: users.storekeeper._id }),
+  });
+  assert.equal(assignment.response.status, 200, JSON.stringify(assignment.body));
+  const prematureIssue = await request(`/requests/${requestId}/issue`, {
+    method: 'POST',
+    headers: idempotencyHeaders(storekeeperToken, 'e2e-before-clerk-confirmation'),
+    body: JSON.stringify({ issuedQuantities: { [lineId]: 15 } }),
+  });
+  assert.equal(prematureIssue.response.status, 403);
+
+  const officialForm = await requestBinary(`/requests/${requestId}/print`, {
+    method: 'POST',
+    headers: auth(clerkToken),
+    body: '{}',
+  });
+  assert.equal(officialForm.response.status, 200);
+  assert.equal(officialForm.body.toString('ascii', 0, 4), '%PDF');
+  assert.equal((await MaterialRequest.findById(requestId).select('status')).status, REQUEST_WORKFLOW_STATUSES.PENDING_CLERK_PRINTING);
+  const clerkConfirmation = await confirmPrintedRequest(requestId, clerkToken);
+  assert.equal(clerkConfirmation.response.status, 200, JSON.stringify(clerkConfirmation.body));
+  assert.equal(clerkConfirmation.body.data.status, REQUEST_WORKFLOW_STATUSES.PENDING_STOREKEEPER_PROCESSING);
+  assert.ok(clerkConfirmation.body.data.clerkConfirmedAt);
+  assert.ok(clerkConfirmation.body.data.printDocument);
+  const storekeeperNotification = await Notification.findOne({ request: requestId, recipient: users.storekeeper._id, title: 'Request ready for Storekeeper processing' });
+  assert.ok(storekeeperNotification);
+
+  const persistedForm = await requestBinary(`/documents/${clerkConfirmation.body.data.printDocument}/download`, {
+    headers: auth(clerkToken),
+  });
+  assert.equal(persistedForm.response.status, 200);
+  assert.equal(persistedForm.body.toString('ascii', 0, 4), '%PDF');
+
+  const ready = await request(`/requests/${requestId}/ready`, { method: 'PATCH', headers: auth(storekeeperToken), body: '{}' });
+  assert.equal(ready.response.status, 200, JSON.stringify(ready.body));
+  const firstIssuance = await request(`/requests/${requestId}/issue`, {
+    method: 'POST',
+    headers: idempotencyHeaders(storekeeperToken, 'e2e-issue-15'),
+    body: JSON.stringify({ issuedQuantities: { [lineId]: 15 }, remarks: 'Issued available stock.' }),
+  });
+  assert.equal(firstIssuance.response.status, 200, JSON.stringify(firstIssuance.body));
+  assert.equal(firstIssuance.body.data.status, REQUEST_WORKFLOW_STATUSES.PARTIALLY_ISSUED);
+  assert.equal(firstIssuance.body.data.items[0].requestedQuantity, 20);
+  assert.equal(firstIssuance.body.data.items[0].approvedQuantity, 20);
+  assert.equal(firstIssuance.body.data.items[0].issuedQuantity, 15);
+  assert.equal(firstIssuance.body.data.items[0].remainingQuantity, 5);
+  assert.equal((await Inventory.findOne({ item: endToEndItem._id })).quantityOnHand, 85);
+
+  const duplicateIssuance = await request(`/requests/${requestId}/issue`, {
+    method: 'POST',
+    headers: idempotencyHeaders(storekeeperToken, 'e2e-issue-15'),
+    body: JSON.stringify({ issuedQuantities: { [lineId]: 15 }, remarks: 'Issued available stock.' }),
+  });
+  assert.equal(duplicateIssuance.response.status, 200);
+  assert.equal(duplicateIssuance.body.replayed, true);
+  assert.equal((await Inventory.findOne({ item: endToEndItem._id })).quantityOnHand, 85);
+  assert.equal(await StockTransaction.countDocuments({ reference: requestId, referenceModel: 'MaterialRequest' }), 1);
+  const partialNotification = await Notification.findOne({ request: requestId, recipient: users.csTeacher._id, type: 'request_partially_issued' });
+  assert.ok(partialNotification);
+  assert.equal(partialNotification.sender.toString(), users.storekeeper._id.toString());
+
+  const remainingIssuance = await request(`/requests/${requestId}/issue`, {
+    method: 'POST',
+    headers: idempotencyHeaders(storekeeperToken, 'e2e-issue-remaining-5'),
+    body: JSON.stringify({ issuedQuantities: { [lineId]: 5 }, remarks: 'Issued the remaining approved quantity.' }),
+  });
+  assert.equal(remainingIssuance.response.status, 200, JSON.stringify(remainingIssuance.body));
+  assert.equal(remainingIssuance.body.data.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
+  assert.equal(remainingIssuance.body.data.items[0].issuedQuantity, 20);
+  assert.equal(remainingIssuance.body.data.items[0].remainingQuantity, 0);
+  assert.equal((await Inventory.findOne({ item: endToEndItem._id })).quantityOnHand, 80);
+  assert.equal(await StockTransaction.countDocuments({ reference: requestId, referenceModel: 'MaterialRequest' }), 2);
+  assert.ok(await Notification.findOne({ request: requestId, recipient: users.csTeacher._id, type: 'request_fully_issued' }));
+
+  const approvalHistory = await request(`/requests/${requestId}`, { headers: auth(propertyToken) });
+  assert.equal(approvalHistory.response.status, 200, JSON.stringify(approvalHistory.body));
+  assert.deepEqual(approvalHistory.body.data.approvalTrail.map((entry) => entry.role), ['head', 'property_admin']);
+  assert.ok(approvalHistory.body.data.logs.some((entry) => entry.action === 'Items issued and inventory updated'));
+
+  const completion = await request(`/requests/${requestId}/receipt`, {
+    method: 'PATCH',
+    headers: auth(requesterToken),
+    body: JSON.stringify({ notes: 'All 20 notebooks received.' }),
+  });
+  assert.equal(completion.response.status, 200, JSON.stringify(completion.body));
+  assert.equal(completion.body.data.status, REQUEST_WORKFLOW_STATUSES.COMPLETED);
+  assert.ok(await Notification.findOne({ request: requestId, recipient: users.csHead._id, type: 'request_completed' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'request.approve' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'request.authorize' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'request.pick_list_print_confirmed' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'consumable.partial_issue' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'consumable.issue' }));
+  assert.ok(await AuditLog.findOne({ entity: 'MaterialRequest', entityId: requestId, action: 'request.receipt_acknowledged' }));
+});
+
+test('concurrent Storekeeper issuances cannot overdraw inventory and duplicate keys replay safely', { concurrency: false }, async () => {
+  if (!supportsMongoTransactions) return;
+  const storeToken = tokenFor(users.storekeeper);
+  const requesterToken = tokenFor(users.csTeacher);
+  const headToken = tokenFor(users.csHead);
+  const propertyToken = tokenFor(users.propertyAdmin);
+  const clerkToken = tokenFor(users.clerk);
+  const inventoryBefore = await Inventory.findOne({ item: item._id }).select('quantityOnHand');
+  assert.ok(inventoryBefore);
+
+  const prepareConfirmedRequest = async (label) => {
+    const created = await request('/requests', {
+      method: 'POST',
+      headers: auth(requesterToken),
+      body: JSON.stringify({ requestTitle: `${runId} concurrent ${label}`, items: [{ item: item._id, quantity: 8 }] }),
+    });
+    assert.equal(created.response.status, 201, JSON.stringify(created.body));
+    const requestId = created.body.data._id;
+    const lineId = created.body.data.items[0]._id;
+    const approved = await request(`/requests/${requestId}/approve`, {
+      method: 'PATCH',
+      headers: auth(headToken),
+      body: JSON.stringify({ status: 'Approved', approvedQuantities: { [lineId]: 8 } }),
+    });
+    assert.equal(approved.response.status, 200, JSON.stringify(approved.body));
+    const authorized = await request(`/requests/${requestId}/authorize`, {
+      method: 'PATCH',
+      headers: auth(propertyToken),
+      body: JSON.stringify({ comments: 'Concurrent issuance fixture authorized.' }),
+    });
+    assert.equal(authorized.response.status, 200, JSON.stringify(authorized.body));
+    const assigned = await request(`/requests/${requestId}/assign`, {
+      method: 'PATCH',
+      headers: auth(propertyToken),
+      body: JSON.stringify({ storekeeperId: users.storekeeper._id }),
+    });
+    assert.equal(assigned.response.status, 200, JSON.stringify(assigned.body));
+    const preview = await requestBinary(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' });
+    assert.equal(preview.response.status, 200);
+    const confirmed = await confirmPrintedRequest(requestId, clerkToken);
+    assert.equal(confirmed.response.status, 200, JSON.stringify(confirmed.body));
+    return { requestId, lineId };
+  };
+
+  try {
+    await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: 12 } });
+    const requests = [
+      await prepareConfirmedRequest('first'),
+      await prepareConfirmedRequest('second'),
+    ];
+    const payload = (lineId) => JSON.stringify({ issuedQuantities: { [lineId]: 8 } });
+    const results = await Promise.all(requests.map(({ requestId, lineId }, index) => request(`/requests/${requestId}/issue`, {
+      method: 'POST',
+      headers: idempotencyHeaders(storeToken, `concurrent-issue-${index}`),
+      body: payload(lineId),
+    })));
+    const successfulIndex = results.findIndex((result) => result.response.status === 200);
+    assert.notEqual(successfulIndex, -1, JSON.stringify(results.map((result) => result.body)));
+    assert.equal(results.filter((result) => result.response.status === 200).length, 1, JSON.stringify(results.map((result) => result.body)));
+    const losingIndex = successfulIndex === 0 ? 1 : 0;
+    assert.notEqual(results[losingIndex].response.status, 200);
+    assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 4);
+
+    const requestIds = requests.map(({ requestId }) => requestId);
+    const transactions = await StockTransaction.find({ reference: { $in: requestIds }, referenceModel: 'MaterialRequest' });
+    assert.equal(transactions.length, 1);
+    assert.equal(transactions[0].item.toString(), item._id.toString());
+    assert.equal(transactions[0].reference.toString(), requests[successfulIndex].requestId);
+    assert.equal(transactions[0].performedBy.toString(), users.storekeeper._id.toString());
+    assert.equal(transactions[0].quantity, 8);
+    assert.ok(transactions[0].transactionDate);
+    const requestRecords = await MaterialRequest.find({ _id: { $in: requestIds } }).populate('items');
+    const winner = requestRecords.find((entry) => entry._id.toString() === requests[successfulIndex].requestId);
+    const loser = requestRecords.find((entry) => entry._id.toString() === requests[losingIndex].requestId);
+    assert.equal(winner.items[0].issuedQuantity, 8);
+    assert.equal(winner.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
+    assert.equal(loser.items[0].issuedQuantity, 0);
+    assert.equal(loser.status, REQUEST_WORKFLOW_STATUSES.PENDING_STOREKEEPER_PROCESSING);
+
+    const duplicateReplays = await Promise.all([0, 1].map(() => request(`/requests/${requests[successfulIndex].requestId}/issue`, {
+      method: 'POST',
+      headers: idempotencyHeaders(storeToken, `concurrent-issue-${successfulIndex}`),
+      body: payload(requests[successfulIndex].lineId),
+    })));
+    assert.ok(duplicateReplays.every((replay) => replay.response.status === 200 && replay.body.replayed), JSON.stringify(duplicateReplays.map((replay) => replay.body)));
+    assert.equal((await Inventory.findOne({ item: item._id })).quantityOnHand, 4);
+    assert.equal(await StockTransaction.countDocuments({ reference: { $in: requestIds }, referenceModel: 'MaterialRequest' }), 1);
+  } finally {
+    await Inventory.updateOne({ item: item._id }, { $set: { quantityOnHand: inventoryBefore.quantityOnHand } });
+  }
 });
 
 test('transaction management supports ISSUE/RETURN/ADJUSTMENT and rejects duplicate or inconsistent records', { concurrency: false }, async () => {
@@ -430,15 +977,25 @@ test('transaction management supports ISSUE/RETURN/ADJUSTMENT and rejects duplic
   const txLineId = txRequest.body.data.items[0]._id;
   assert.equal((await request(`/requests/${txRequestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [txLineId]: 12 } }) })).response.status, 200);
   assert.equal((await request(`/requests/${txRequestId}/authorize`, { method: 'PATCH', headers: auth(propertyToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${txRequestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 200);
   assert.equal((await request(`/requests/${txRequestId}/assign`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+  assert.equal((await request(`/requests/${txRequestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 200);
+  assert.equal((await confirmPrintedRequest(txRequestId, clerkToken)).response.status, 200);
   assert.equal((await request(`/requests/${txRequestId}/ready`, { method: 'PATCH', headers: auth(storeToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${txRequestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [txLineId]: 12 } }) })).response.status, 200);
+  const issued = await request(`/requests/${txRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'transaction-issue'), body: JSON.stringify({ issuedQuantities: { [txLineId]: 12 } }) });
+  if (!supportsMongoTransactions) {
+    assert.equal(issued.response.status, 503);
+    assert.equal((await Inventory.findOne({ item: txItem._id })).quantityOnHand, 25);
+    assert.equal(await StockTransaction.countDocuments({ reference: txRequestId, referenceModel: 'MaterialRequest' }), 0);
+    return;
+  }
+  assert.equal(issued.response.status, 200);
 
-  const issueTransaction = await request('/transactions', { method: 'POST', headers: auth(clerkToken), body: JSON.stringify({ itemId: txItem._id, transactionType: 'ISSUE', quantity: 12, requestId: txRequestId, notes: 'Issued per storekeeper records' }) });
-  assert.equal(issueTransaction.response.status, 201, JSON.stringify(issueTransaction.body));
-  const duplicateIssueTransaction = await request('/transactions', { method: 'POST', headers: auth(clerkToken), body: JSON.stringify({ itemId: txItem._id, transactionType: 'ISSUE', quantity: 12, requestId: txRequestId, notes: 'Duplicate issue' }) });
-  assert.ok([400, 409].includes(duplicateIssueTransaction.response.status));
+  const issueTransaction = await request('/transactions', { method: 'POST', headers: auth(clerkToken), body: JSON.stringify({ itemId: txItem._id, requestItemId: txLineId, transactionType: 'ISSUE', quantity: 12, requestId: txRequestId, notes: 'Issued per storekeeper records' }) });
+  assert.equal(issueTransaction.response.status, 200, JSON.stringify(issueTransaction.body));
+  const transactionCount = await StockTransaction.countDocuments({ reference: txRequestId, referenceModel: 'MaterialRequest' });
+  const duplicateIssueTransaction = await request('/transactions', { method: 'POST', headers: auth(clerkToken), body: JSON.stringify({ itemId: txItem._id, requestItemId: txLineId, transactionType: 'ISSUE', quantity: 12, requestId: txRequestId, notes: 'Duplicate issue' }) });
+  assert.equal(duplicateIssueTransaction.response.status, 200);
+  assert.equal(await StockTransaction.countDocuments({ reference: txRequestId, referenceModel: 'MaterialRequest' }), transactionCount);
 
   const adjustmentByAdmin = await request('/inventory/adjust', { method: 'POST', headers: auth(adminToken), body: JSON.stringify({ itemId: txItem._id, adjustmentQuantity: 5, reason: 'Cycle count correction' }) });
   assert.equal(adjustmentByAdmin.response.status, 403);
@@ -476,17 +1033,24 @@ test('issue slips generate a real PDF file and are downloadable', { concurrency:
 
   assert.equal((await request(`/requests/${docRequestId}/approve`, { method: 'PATCH', headers: auth(headToken), body: JSON.stringify({ status: 'Approved', approvedQuantities: { [docLineId]: 6 } }) })).response.status, 200);
   assert.equal((await request(`/requests/${docRequestId}/authorize`, { method: 'PATCH', headers: auth(propertyToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${docRequestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 200);
   assert.equal((await request(`/requests/${docRequestId}/assign`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+  assert.equal((await request(`/requests/${docRequestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 200);
+  assert.equal((await confirmPrintedRequest(docRequestId, clerkToken)).response.status, 200);
   assert.equal((await request(`/requests/${docRequestId}/ready`, { method: 'PATCH', headers: auth(storeToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${docRequestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [docLineId]: 6 } }) })).response.status, 200);
+  const issueResponse = await request(`/requests/${docRequestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'document-issue'), body: JSON.stringify({ issuedQuantities: { [docLineId]: 6 } }) });
+  if (!supportsMongoTransactions) {
+    assert.equal(issueResponse.response.status, 503);
+    assert.equal((await Inventory.findOne({ item: docItem._id })).quantityOnHand, 25);
+    return;
+  }
+  assert.equal(issueResponse.response.status, 200);
 
   const issuedTxn = await request('/transactions', {
     method: 'POST',
     headers: auth(clerkToken),
-    body: JSON.stringify({ itemId: docItem._id, transactionType: 'ISSUE', quantity: 6, requestId: docRequestId, notes: 'Issue slip validation' }),
+    body: JSON.stringify({ itemId: docItem._id, requestItemId: docLineId, transactionType: 'ISSUE', quantity: 6, requestId: docRequestId, notes: 'Issue slip validation' }),
   });
-  assert.equal(issuedTxn.response.status, 201, JSON.stringify(issuedTxn.body));
+  assert.equal(issuedTxn.response.status, 200, JSON.stringify(issuedTxn.body));
   const transactionId = issuedTxn.body.data._id;
   const generated = await request('/documents/generate', {
     method: 'POST',
@@ -500,6 +1064,24 @@ test('issue slips generate a real PDF file and are downloadable', { concurrency:
   assert.equal(generated.body.data.metadata.transactionId, transactionId);
   assert.equal(generated.body.data.metadata.requesterName, users.csTeacher.name);
   assert.equal(generated.body.data.metadata.items[0].itemCode, docItem.code);
+
+  await MaterialRequest.updateOne({ _id: docRequestId }, { $unset: { assignedStorekeeper: 1 } });
+  const unauthorizedGeneratedDocument = await request('/documents/generate', {
+    method: 'POST',
+    headers: auth(storeToken),
+    body: JSON.stringify({ transactionId }),
+  });
+  assert.equal(unauthorizedGeneratedDocument.response.status, 403);
+  assert.equal((await request(`/documents?referenceId=${docRequestId}&referenceModel=MaterialRequest`, { headers: auth(storeToken) })).response.status, 403);
+  assert.equal((await request(`/documents?referenceId=${transactionId}&referenceModel=StockTransaction`, { headers: auth(storeToken) })).response.status, 403);
+  const unauthorizedRequestDocument = await fetch(`${baseUrl}/documents/${generated.body.data._id}/download`, { headers: auth(storeToken) });
+  assert.equal(unauthorizedRequestDocument.status, 403);
+  await MaterialRequest.updateOne({ _id: docRequestId }, { $set: { assignedStorekeeper: users.storekeeper._id } });
+  assert.equal((await request(`/documents?referenceId=${docRequestId}&referenceModel=MaterialRequest`, { headers: auth(storeToken) })).response.status, 200);
+  assert.equal((await request(`/documents?referenceId=${transactionId}&referenceModel=StockTransaction`, { headers: auth(storeToken) })).response.status, 200);
+  const assignedStorekeeperDownload = await fetch(`${baseUrl}/documents/${generated.body.data._id}/download`, { headers: auth(storeToken) });
+  assert.equal(assignedStorekeeperDownload.status, 200);
+  await assignedStorekeeperDownload.arrayBuffer();
 
   const downloadResponse = await fetch(`${baseUrl}/documents/${generated.body.data._id}/download`, {
     method: 'GET',
@@ -586,9 +1168,12 @@ test('inventory reads do not initialize or update catalog records', { concurrenc
 
   const firstRead = await request('/inventory', { headers: auth(adminToken) });
   const secondRead = await request('/inventory', { headers: auth(adminToken) });
+  const catalogRead = await request(`/inventory?includeCatalog=true&search=${encodeURIComponent(runId)}`, { headers: auth(adminToken) });
 
   assert.equal(firstRead.response.status, 200, JSON.stringify(firstRead.body));
   assert.equal(secondRead.response.status, 200, JSON.stringify(secondRead.body));
+  assert.equal(catalogRead.response.status, 200, JSON.stringify(catalogRead.body));
+  assert.equal(catalogRead.body.pagination.total, 0);
   assert.equal(await Item.countDocuments(), itemCountBefore);
   assert.equal(await Inventory.countDocuments(), inventoryCountBefore);
   const timestampsAfter = new Map((await Inventory.find().select('_id updatedAt').lean()).map((entry) => [entry._id.toString(), entry.updatedAt?.toISOString()]));
@@ -617,6 +1202,10 @@ test('Admin controls employee authorization lifecycle', { concurrency: false }, 
   const duplicateHead = await User.create({ name: 'Duplicate Head', email: `duplicate-head.${runId}@bdu.edu.et`, password: await bcrypt.hash('Password123!', 10), role: 'requester', requestedRole: 'head', department: 'Computer Science', status: 'pending', isActive: false });
   const duplicateApproval = await request(`/users/${duplicateHead._id}/approve`, { method: 'POST', headers: auth(adminToken), body: JSON.stringify({ role: 'head', department: 'Computer Science' }) });
   assert.equal(duplicateApproval.response.status, 409);
+  const differentDepartmentHead = await User.create({ name: 'Different Department Head', email: `different-department-head.${runId}@bdu.edu.et`, password: await bcrypt.hash('Password123!', 10), role: 'requester', requestedRole: 'head', department: 'Biology', status: 'pending', isActive: false });
+  const differentDepartmentApproval = await request(`/users/${differentDepartmentHead._id}/approve`, { method: 'POST', headers: auth(adminToken), body: JSON.stringify({ role: 'head', department: 'Biology' }) });
+  assert.equal(differentDepartmentApproval.response.status, 200);
+  assert.equal(differentDepartmentApproval.body.data.department, 'Biology');
   const approvedLogin = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password: 'Password123!' }) });
   assert.equal(approvedLogin.response.status, 200);
   const selfRoleChange = await request(`/users/${pendingUser._id}/role`, { method: 'PATCH', headers: auth(approvedLogin.body.token), body: JSON.stringify({ role: 'admin', department: 'Mathematics' }) });
@@ -651,11 +1240,12 @@ test('direct stock issue rejects non-consumable requests until a real asset is a
   const lineId = created.body.data.items[0]._id;
   assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved' }) })).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(propertyToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${requestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+  assert.equal((await request(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 200);
+  assert.equal((await confirmPrintedRequest(requestId, clerkToken)).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/ready`, { method: 'PATCH', headers: auth(storeToken), body: '{}' })).response.status, 200);
 
-  const invalidDirectIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({ issuedQuantities: { [lineId]: 1 } }) });
+  const invalidDirectIssue = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'asset-no-id'), body: JSON.stringify({ issuedQuantities: { [lineId]: 1 } }) });
   assert.equal(invalidDirectIssue.response.status, 409, JSON.stringify(invalidDirectIssue.body));
   assert.match((invalidDirectIssue.body.message || ''), /real available asset|assigned asset/i);
 });
@@ -674,23 +1264,31 @@ test('non-consumable assets retain identity and lifecycle history', { concurrenc
   const requestId = created.body.data._id;
   assert.equal((await request(`/requests/${requestId}/approve`, { method: 'PATCH', headers: auth(csHeadToken), body: JSON.stringify({ status: 'Approved' }) })).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/authorize`, { method: 'PATCH', headers: auth(propertyToken), body: '{}' })).response.status, 200);
-  assert.equal((await request(`/requests/${requestId}/verify`, { method: 'PATCH', headers: auth(clerkToken), body: '{}' })).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/assign`, { method: 'PATCH', headers: auth(propertyToken), body: JSON.stringify({ storekeeperId: users.storekeeper._id }) })).response.status, 200);
+  assert.equal((await request(`/requests/${requestId}/print`, { method: 'POST', headers: auth(clerkToken), body: '{}' })).response.status, 200);
+  assert.equal((await confirmPrintedRequest(requestId, clerkToken)).response.status, 200);
   assert.equal((await request(`/requests/${requestId}/ready`, { method: 'PATCH', headers: auth(storeToken), body: '{}' })).response.status, 200);
-  const wrongIssuePath = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: auth(storeToken), body: JSON.stringify({}) });
+  const wrongIssuePath = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'asset-wrong-path'), body: JSON.stringify({}) });
   assert.equal(wrongIssuePath.response.status, 409);
   const createdAsset = await request('/assets', { method: 'POST', headers: auth(adminToken), body: JSON.stringify({ itemId: assetItem._id, assetTag: `${runId}-LAP-0001`, serialNumber: `${runId}-SERIAL-001`, department: 'Computer Science', condition: 'good' }) });
   assert.equal(createdAsset.response.status, 201, JSON.stringify(createdAsset.body));
   const assetId = createdAsset.body.data._id;
+  const issuedAsset = await request(`/requests/${requestId}/issue`, { method: 'POST', headers: idempotencyHeaders(storeToken, 'asset-issue'), body: JSON.stringify({ assetIds: [assetId] }) });
+  if (!supportsMongoTransactions) {
+    assert.equal(issuedAsset.response.status, 503);
+    assert.equal((await Asset.findById(assetId)).status, 'available');
+    return;
+  }
+  assert.equal(issuedAsset.response.status, 200, JSON.stringify(issuedAsset.body));
+  assert.equal(issuedAsset.body.data.status, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED);
   assert.equal((await request('/assets', { headers: auth(csHeadToken) })).response.status, 200);
   const mathList = await request('/assets', { headers: auth(mathHeadToken) });
   assert.equal(mathList.response.status, 200);
   assert.ok(!mathList.body.data.some((asset) => asset._id === assetId));
   assert.equal((await request(`/assets/${assetId}`, { headers: auth(mathHeadToken) })).response.status, 403);
-  const assigned = await request('/assets/assign', { method: 'POST', headers: auth(propertyToken), body: JSON.stringify({ assetId, requestId, assignedTo: users.mathTeacher._id }) });
-  assert.equal(assigned.response.status, 200, JSON.stringify(assigned.body));
-  assert.equal(assigned.body.data.status, 'assigned');
-  assert.equal(assigned.body.data.assignedTo.toString(), users.csTeacher._id.toString());
+  const assigned = await Asset.findById(assetId);
+  assert.equal(assigned.status, 'assigned');
+  assert.equal(assigned.assignedTo.toString(), users.csTeacher._id.toString());
   const myAssets = await request('/assets', { headers: auth(csTeacherToken) });
   assert.ok(myAssets.body.data.some((asset) => asset.assetTag === `${runId}-LAP-0001`));
   const duplicateAssign = await request('/assets/assign', { method: 'POST', headers: auth(propertyToken), body: JSON.stringify({ assetId, requestId }) });

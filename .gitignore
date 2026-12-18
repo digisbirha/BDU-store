@@ -31,6 +31,7 @@ Thumbs.db
 
 # Build outputs
 dist/
+client/dist/
 build/
 .next/
 out/

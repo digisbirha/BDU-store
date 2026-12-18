@@ -116,6 +116,9 @@ const notificationPermissions = {
   request_authorized: 'request.view_assigned',
   request_assigned: 'request.view_assigned',
   request_issued: 'request.view_own',
+  request_partially_issued: 'request.view_own',
+  request_fully_issued: 'request.view_own',
+  request_completed: 'request.view_own',
   asset_assigned: 'asset.issue',
   asset_returned: 'asset.manage',
   asset_lost: 'asset.manage',
@@ -141,11 +144,28 @@ export const notifyLowStock = async (itemData) => {
   return payloads;
 };
 
-export const notifyWorkflowNotification = async ({ type, title, message, userId, roles = [], department, requestId, assetId, transactionId }) => {
+export const notifyWorkflowNotification = async ({
+  type,
+  title,
+  message,
+  userId,
+  userIds = [],
+  senderId,
+  senderLabel,
+  roles = [],
+  department,
+  requestId,
+  assetId,
+  transactionId,
+  dedupeKey,
+}) => {
   const notificationSettings = await getSystemSetting('notifications');
   if (!notificationSettings.enabled || !notificationSettings.inApp) return [];
   const recipients = new Set();
   if (userId) recipients.add((userId?._id || userId).toString());
+  userIds.forEach((id) => {
+    if (id) recipients.add((id?._id || id).toString());
+  });
   if (roles.length || department) {
     const users = await User.find({
       isActive: true,
@@ -161,15 +181,44 @@ export const notifyWorkflowNotification = async ({ type, title, message, userId,
   if (!recipients.size) return [];
 
   const notificationTitle = title || type.replace(/_/g, ' ');
-  const notifications = await Notification.insertMany([...recipients].map((recipient) => ({
-    recipient,
+  const notificationDedupeKey = typeof dedupeKey === 'string' ? dedupeKey.trim() : '';
+  if (notificationDedupeKey.length > 200) throw new Error('Notification deduplication key cannot exceed 200 characters.');
+  const notificationData = {
+    sender: senderId?._id || senderId || null,
+    senderLabel: senderLabel || 'BDU Smart Store',
     type,
     title: notificationTitle,
     message,
     request: requestId || null,
     asset: assetId || null,
     transaction: transactionId || null,
-  })));
+    read: false,
+    readAt: null,
+    archivedAt: null,
+    ...(notificationDedupeKey ? { dedupeKey: notificationDedupeKey } : {}),
+  };
+  const notifications = [];
+  for (const recipient of recipients) {
+    if (!notificationDedupeKey) {
+      notifications.push(await Notification.create({ ...notificationData, recipient }));
+      continue;
+    }
+
+    let created = false;
+    try {
+      const result = await Notification.updateOne(
+        { recipient, dedupeKey: notificationDedupeKey },
+        { $setOnInsert: { ...notificationData, recipient } },
+        { upsert: true },
+      );
+      created = result.upsertedCount === 1;
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+    }
+    const notification = await Notification.findOne({ recipient, dedupeKey: notificationDedupeKey });
+    if (!notification) throw new Error('Unable to persist the workflow notification.');
+    if (created) notifications.push(notification);
+  }
   const payloads = notifications.map((notification) => ({
     ...notification.toObject(),
     createdAt: notification.createdAt?.toISOString() || new Date().toISOString(),

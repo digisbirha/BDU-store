@@ -1,6 +1,7 @@
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import ProtectedRoute from './ProtectedRoute';
 import Footer from '../components/footer';
+import NotFound from '../pages/NotFound';
 
 // Pages
 import LandingPage from '../pages/LandingPage';
@@ -15,6 +16,7 @@ import DashboardPage from '../pages/DashboardPage';
 import CreateRequestPage from '../pages/requester/CreateRequest';
 import ViewMyRequestsPage from '../pages/requester/ViewMyRequests';
 import ProfilePage from '../pages/requester/Profile';
+import ProfileSetupPage from '../pages/ProfileSetupPage';
 import NotificationsPage from '../pages/requester/Notifications';
 import MyApprovalsPage from '../pages/requester/MyApprovals';
 import ItemsCatalogPage from '../pages/requester/ItemsCatalog';
@@ -47,6 +49,15 @@ export const AppRoutes = () => {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
 
       {/* Protected Routes */}
+      <Route
+        path="/profile/setup"
+        element={
+          <ProtectedRoute>
+            <ProfileSetupPage />
+          </ProtectedRoute>
+        }
+      />
+
       <Route
         path="/dashboard"
         element={
@@ -177,7 +188,7 @@ export const AppRoutes = () => {
       />
 
       {/* Default Route */}
-      <Route path="*" element={<Navigate to="/" />} />
+      <Route path="*" element={<NotFound />} />
       </Routes>
       {showPublicFooter && <Footer />}
     </div>

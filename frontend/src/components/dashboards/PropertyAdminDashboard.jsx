@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { DEPARTMENTS } from "../../utils/constants";
 import {
@@ -23,6 +23,8 @@ import {
   Package,
   Palette,
   RefreshCw,
+  ArrowRight,
+  Search,
   Settings,
   Shield,
   ShieldAlert,
@@ -41,6 +43,7 @@ import inventoryService from "../../services/inventoryService";
 import requestService from "../../services/requestService";
 import reportService from "../../services/reportService";
 import bduLogo from "../../assets/logo.png";
+import propertyCampusImage from "../../assets/image2.png";
 import PropertyAdminSmartPanel from "../PropertyAdminSmartPanel";
 import PropertyAdminSettingsWorkspace from "../PropertyAdminSettingsView";
 import PropertyAdminRequestWorkflow from "./PropertyAdminRequestWorkflow";
@@ -49,10 +52,19 @@ import CategoriesManagementView from "../admin/CategoriesManagementView";
 import MasterDataManagementView from "../admin/MasterDataManagementView";
 import InventoryAdjustmentWorkflow from "../../pages/InventoryAdjustmentWorkflow";
 import MaterialLossReportsPage from "../../pages/MaterialLossReportsPage";
+import MaterialRequestTracking from "../requests/MaterialRequestTracking";
+import RequesterHeaderClock from "../layout/RequesterHeaderClock";
+import LanguageSwitcher from "../LanguageSwitcher";
+import authService from "../../services/authService";
+import { normalizeEthiopianPhone, validateEthiopianPhone } from "../../../../shared/ethiopianPhone.js";
+import PropertyAdminAuditActivity from "./PropertyAdminAuditActivity";
+import PropertyAdminLiveReports from "./PropertyAdminLiveReports";
+import { openSmartChatWorkspace } from "../../utils/smartChat";
 
 const navItems = [
   ["Dashboard", LayoutDashboard],
   ["Approved Requests", ClipboardCheck],
+  ["Request Tracking", History],
   ["Authorize Requests", ShieldAlert],
   ["Assign to Storekeeper", Users],
   ["Inventory Overview", Warehouse],
@@ -61,9 +73,8 @@ const navItems = [
   ["Categories", Package],
   ["Locations", Warehouse],
   ["Reports", FileSpreadsheet],
+  ["Audit Logs", History],
   ["Loss Reports", FileWarning],
-  ["Profile", UserRound],
-  ["Notifications", Bell],
 ];
 const approvedRequests = [
   [
@@ -145,32 +156,8 @@ const assignments = [
   ],
 ];
 
-const PROPERTY_ADMIN_PROFILE_PHOTO_KEY = "propertyAdminProfilePhoto";
-
-const getStoredPropertyAdminProfilePhoto = () => {
-  if (typeof window === "undefined") return "";
-
-  try {
-    return localStorage.getItem(PROPERTY_ADMIN_PROFILE_PHOTO_KEY) || "";
-  } catch {
-    return "";
-  }
-};
-
-function PropertyAdminProfileAvatar({ name = "Property Administrator", className = "h-8 w-8" }) {
-  const [photo, setPhoto] = useState(() => getStoredPropertyAdminProfilePhoto());
-
-  useEffect(() => {
-    const syncPhoto = () => setPhoto(getStoredPropertyAdminProfilePhoto());
-
-    window.addEventListener("storage", syncPhoto);
-    window.addEventListener("bdu:property-admin-photo-updated", syncPhoto);
-
-    return () => {
-      window.removeEventListener("storage", syncPhoto);
-      window.removeEventListener("bdu:property-admin-photo-updated", syncPhoto);
-    };
-  }, []);
+function PropertyAdminProfileAvatar({ name = "Property Administrator", profilePhoto = "", className = "h-8 w-8" }) {
+  const { user } = useAuth();
 
   const initials = (name || "PA")
     .split(" ")
@@ -182,8 +169,8 @@ function PropertyAdminProfileAvatar({ name = "Property Administrator", className
 
   return (
     <div className={`flex ${className} items-center justify-center overflow-hidden rounded-full border border-emerald-200 bg-gradient-to-br from-emerald-100 to-emerald-50 text-[11px] font-black text-emerald-800 shadow-sm`}>
-      {photo ? (
-        <img src={photo} alt={`${name} profile`} className="h-full w-full object-cover" />
+      {profilePhoto || user?.profilePhoto ? (
+        <img src={profilePhoto || user.profilePhoto} alt={`${name} profile`} className="h-full w-full object-cover" />
       ) : (
         <span>{initials}</span>
       )}
@@ -191,34 +178,398 @@ function PropertyAdminProfileAvatar({ name = "Property Administrator", className
   );
 }
 
-function PropertyAdminTopbar({ displayName, onNavigate, title }) {
+function PropertyAdminAccountMenu({ displayName, profilePhoto, unreadCount: providedUnreadCount, activeView, onNavigate, onLogout }) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef(null);
+  const unreadCount = providedUnreadCount ?? 0;
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const handleLogout = onLogout || (() => { logout(); navigate("/login"); });
+  const activeItem = activeView === "System Settings" ? "Settings" : activeView;
+
+  useEffect(() => {
+    const handlePointerDown = (event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target)) setOpen(false);
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
+  const menuItems = [
+    { label: "Profile", icon: UserRound },
+    { label: "Notifications", icon: Bell },
+    { label: "Settings", icon: Settings },
+  ];
+
   return (
-    <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8">
-      <div className="flex items-center gap-4">
-        <Menu className="h-5 w-5" />
-        <div>
-          <h1 className="text-xl font-extrabold text-[#004d25]">{title}</h1>
-          <p className="text-[11px] text-slate-500">
-            Welcome back, {displayName}!
-          </p>
+    <div className="relative" ref={menuRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="Open profile menu"
+        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 pr-3 shadow-sm transition hover:border-emerald-200 hover:bg-emerald-50"
+      >
+        <PropertyAdminProfileAvatar name={displayName} profilePhoto={profilePhoto} className="h-8 w-8" />
+        <span className="hidden text-left sm:block">
+          <span className="block text-xs font-bold">{displayName}</span>
+          <span className="block text-[10px] text-slate-500">Property Administrator</span>
+        </span>
+        <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div role="menu" aria-label="Property administrator account menu" className="absolute right-0 top-full z-50 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl shadow-slate-900/15">
+          {menuItems.map(({ label, icon: Icon }) => {
+            const active = activeItem === label;
+            return (
+              <button
+                key={label}
+                type="button"
+                role="menuitem"
+                aria-current={active ? "page" : undefined}
+                onClick={() => { setOpen(false); onNavigate(label); }}
+                className={`mt-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition first:mt-0 ${active ? "bg-[#2563eb] text-white shadow-sm" : "text-slate-700 hover:bg-slate-50"}`}
+              >
+                <Icon className={`h-4 w-4 ${active ? "text-white" : "text-slate-500"}`} />
+                <span className="flex-1">{label}</span>
+                {label === "Notifications" && <span className={`min-w-6 rounded-full px-2 py-0.5 text-center text-[10px] font-extrabold ${active ? "bg-white/20 text-white" : "bg-sky-600 text-white"}`}>{unreadCount}</span>}
+              </button>
+            );
+          })}
+          <div className="my-2 border-t border-slate-100" />
+          <div className="px-2 pb-1">
+            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400">Language</p>
+            <LanguageSwitcher variant="property-admin" compact className="w-full" menuItem />
+          </div>
+          <div className="my-1 border-t border-slate-100" />
+          <button type="button" role="menuitem" onClick={() => { setOpen(false); handleLogout(); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-rose-700 transition hover:bg-rose-50 hover:text-rose-800">
+            <LogOut className="h-4 w-4" /> Logout
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PropertyAdminSearch({ onNavigate, requests = [] }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const inputRef = useRef(null);
+  const searchRef = useRef(null);
+  const results = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) return [];
+
+    const pages = [
+      ...navItems.map(([label]) => label),
+      "Notifications",
+      "Profile",
+      "Settings",
+    ]
+      .filter((label) => label.toLowerCase().includes(normalizedQuery))
+      .map((label) => ({ key: `page-${label}`, title: label, detail: "Open Property Admin section", destination: label }));
+    const matchingRequests = requests
+      .filter((request) => [
+        request.requestId,
+        request.requestCode,
+        request.purpose,
+        request.status,
+        request.department,
+        request.requester?.name,
+        request.requester?.email,
+        request.printDocument?.documentNumber,
+        request.printDocument?.fileName,
+        request.printDocument?.originalName,
+        ...(Array.isArray(request.items) ? request.items.flatMap((item) => [item.name, item.item?.name, item.itemName]) : []),
+      ].filter(Boolean).join(" ").toLowerCase().includes(normalizedQuery))
+      .map((request, index) => ({
+        key: `request-${request._id || request.requestId || index}`,
+        title: request.requestId || request.requestCode || "Material request",
+        detail: `${request.requester?.name || "Requester"} · ${request.status || "Request"}`,
+        destination: "Request Tracking",
+      }));
+
+    return [...pages, ...matchingRequests].slice(0, 7);
+  }, [query, requests]);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+      } else if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    const handlePointerDown = (event) => {
+      if (!searchRef.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, []);
+
+  const selectResult = (destination) => {
+    setQuery("");
+    setOpen(false);
+    onNavigate(destination);
+  };
+
+  return (
+    <div ref={searchRef} className="relative min-w-0 flex-1 xl:max-w-[440px]">
+      <form
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (results[0]) selectResult(results[0].destination);
+        }}
+      >
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-800" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
+          onFocus={() => setOpen(true)}
+          placeholder="Search requests, documents..."
+          aria-label="Search Property Admin sections and recent requests"
+          aria-expanded={open && Boolean(query.trim())}
+          aria-controls="property-admin-search-results"
+          className="h-11 w-full rounded-full border border-blue-100 bg-gradient-to-r from-[#f1f6ff] to-[#e9f1ff] pl-11 pr-20 text-xs font-medium text-slate-700 shadow-inner outline-none transition focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
+        />
+        <kbd className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-blue-100 bg-white/80 px-2 py-1 text-[9px] font-semibold text-slate-500 sm:block">Ctrl K</kbd>
+      </form>
+      {open && query.trim() && (
+        <div id="property-admin-search-results" role="listbox" className="absolute left-0 right-0 top-[calc(100%+8px)] z-[70] overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/15">
+          {results.length ? results.map((result) => (
+            <button
+              key={result.key}
+              type="button"
+              role="option"
+              aria-selected="false"
+              onClick={() => selectResult(result.destination)}
+              className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <span className="min-w-0">
+                <b className="block truncate text-xs text-slate-800">{result.title}</b>
+                <small className="mt-0.5 block truncate text-[10px] text-slate-500">{result.detail}</small>
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+            </button>
+          )) : (
+            <p className="px-3 py-4 text-center text-xs text-slate-500">No matching sections or recent requests.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PropertyAdminTopbar({ displayName, onNavigate, title, recentRequests = [] }) {
+  const { language } = useLanguage();
+  const {
+    notifications,
+    unreadCount,
+    loading: notificationsLoading,
+    error: notificationsError,
+    refresh: refreshNotifications,
+    markRead,
+    markAllRead,
+  } = useNotifications({ limit: 5 });
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationActionError, setNotificationActionError] = useState("");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const notificationMenuRef = useRef(null);
+  const notificationButtonRef = useRef(null);
+
+  const handleRefreshNotifications = async () => {
+    setNotificationActionError("");
+    try {
+      await refreshNotifications();
+    } catch (requestError) {
+      setNotificationActionError(requestError.response?.data?.message || "Unable to refresh notifications.");
+    }
+  };
+  useEffect(() => {
+    if (!notificationsOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (notificationMenuRef.current && !notificationMenuRef.current.contains(event.target)) {
+        setNotificationsOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setNotificationsOpen(false);
+        notificationButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [notificationsOpen]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [mobileNavOpen]);
+
+  const handleMarkRead = async (id) => {
+    setNotificationActionError("");
+    try {
+      await markRead(id);
+    } catch (requestError) {
+      setNotificationActionError(requestError.response?.data?.message || "Unable to update this notification.");
+    }
+  };
+  const handleMarkAllRead = async () => {
+    setNotificationActionError("");
+    try {
+      await markAllRead();
+    } catch (requestError) {
+      setNotificationActionError(requestError.response?.data?.message || "Unable to mark notifications as read.");
+    }
+  };
+  const toggleNavigation = () => {
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      const nextCollapsed = !sidebarCollapsed;
+      setSidebarCollapsed(nextCollapsed);
+      const shell = document.querySelector(".property-admin-shell");
+      shell?.classList.toggle("property-sidebar-collapsed", nextCollapsed);
+      shell?.querySelectorAll(":scope > aside nav button").forEach((button) => {
+        const label = (button.getAttribute("aria-label") || button.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!button.hasAttribute("aria-label") && label) button.setAttribute("aria-label", label);
+        button.title = nextCollapsed ? label : "";
+      });
+      return;
+    }
+    setMobileNavOpen((open) => !open);
+  };
+
+  return (
+    <>
+    <header className="sticky top-0 z-30 flex min-h-[76px] flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-blue-100/80 bg-white/90 px-4 py-3 backdrop-blur-xl sm:px-6 lg:px-8">
+      <div className="flex min-w-0 items-center gap-3">
+        <button type="button" onClick={toggleNavigation} className="rounded-xl p-2 text-slate-600 transition hover:bg-blue-50 hover:text-blue-800" aria-label={sidebarCollapsed ? "Expand Property Admin navigation" : "Toggle Property Admin navigation"} title={sidebarCollapsed ? "Expand navigation" : "Toggle navigation"} aria-expanded={window.matchMedia("(min-width: 1024px)").matches ? !sidebarCollapsed : mobileNavOpen}>
+          <Menu className="h-5 w-5" />
+        </button>
+        <div className="min-w-0">
+          <p className="hidden text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-700 sm:block">Operations Control Center</p>
+          <h1 className="truncate text-lg font-black tracking-tight text-slate-950 sm:text-xl">{title}</h1>
+          <p className="truncate text-[11px] text-slate-500">Welcome back, {displayName}!</p>
         </div>
       </div>
-      <div className="flex items-center gap-3">
-        <div className="hidden items-center gap-2 text-[10px] text-slate-500 sm:flex">
-          <CalendarDays className="h-4 w-4" />
-          <b>{new Date().toLocaleDateString()}</b>
-          <span className="text-slate-400">Live</span>
-        </div>
-          <button type="button" onClick={() => onNavigate("Profile")} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 pr-3 shadow-sm hover:border-emerald-200">
-                <PropertyAdminProfileAvatar name={displayName} className="h-8 w-8" />
-            <span className="hidden text-left text-[10px] sm:block">
-              <p className="font-bold text-slate-800">{displayName}</p>
-              <p className="text-slate-500">Property Administrator</p>
-            </span>
-            <ChevronDown className="h-4 w-4 text-slate-500" />
+      <div className="order-3 w-full xl:order-none xl:min-w-[220px] xl:flex-1">
+        <PropertyAdminSearch onNavigate={onNavigate} requests={recentRequests} />
+      </div>
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        <div className="hidden sm:block"><RequesterHeaderClock /></div>
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event("property-admin:refresh-section"))}
+          aria-label="Refresh current section and data"
+          title="Refresh current section and data"
+          className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-emerald-700 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50 sm:h-12 sm:w-12"
+        >
+          <RefreshCw className="h-4 w-4 sm:h-5 sm:w-5" />
+        </button>
+        <div className="relative" ref={notificationMenuRef}>
+          <button
+            type="button"
+            ref={notificationButtonRef}
+            onClick={() => setNotificationsOpen((current) => !current)}
+            aria-expanded={notificationsOpen}
+            aria-haspopup="dialog"
+            aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+            className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 sm:h-12 sm:w-12"
+          >
+            <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
+            {unreadCount > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[9px] font-black leading-none text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}
           </button>
+          {notificationsOpen && (
+            <section role="dialog" aria-label="Recent notifications" className="absolute right-0 top-full z-50 mt-3 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-950/15">
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">Notifications</h2>
+                  <p className="mt-0.5 text-[10px] text-slate-500">{unreadCount} unread from your account</p>
+                </div>
+                {unreadCount > 0 && <button type="button" onClick={handleMarkAllRead} className="rounded-lg px-2 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50">Mark all read</button>}
+              </div>
+              {(notificationsError || notificationActionError) && (
+                <div role="alert" className="m-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[10px] font-semibold text-rose-800">
+                  {notificationActionError || notificationsError?.response?.data?.message || "Notifications could not be loaded."}
+                  {notificationsError && <button type="button" onClick={handleRefreshNotifications} className="ml-2 underline">Retry</button>}
+                </div>
+              )}
+              <div className="max-h-[min(24rem,60vh)] overflow-y-auto p-2">
+                {notificationsLoading ? (
+                  <div className="space-y-2 p-2" role="status" aria-label="Loading notifications">
+                    {[0, 1, 2].map((row) => <div key={row} className="h-14 animate-pulse rounded-xl bg-slate-100" />)}
+                  </div>
+                ) : notifications.length ? (
+                  notifications.slice(0, 5).map((notification) => (
+                    <article key={notification._id} className={`rounded-xl px-3 py-2.5 ${notification.read ? "hover:bg-slate-50" : "bg-emerald-50/70 hover:bg-emerald-50"}`}>
+                      <div className="flex items-start gap-2">
+                        {!notification.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-600" aria-label="Unread" />}
+                        <button type="button" onClick={() => onNavigate?.("Notifications")} className="min-w-0 flex-1 text-left">
+                          <span className="block truncate text-xs font-bold text-slate-800">{notification.title || "Notification"}</span>
+                          <span className="mt-0.5 line-clamp-2 block text-[10px] leading-4 text-slate-600">{notification.message || "Open notifications to view details."}</span>
+                          {notification.createdAt && <time dateTime={notification.createdAt} className="mt-1 block text-[9px] text-slate-400">{new Date(notification.createdAt).toLocaleString(language === "am" ? "am-ET" : "en-ET")}</time>}
+                        </button>
+                        {!notification.read && <button type="button" onClick={() => handleMarkRead(notification._id)} aria-label={`Mark ${notification.title || "notification"} as read`} title="Mark as read" className="rounded-lg p-1.5 text-emerald-700 hover:bg-white"><Check className="h-3.5 w-3.5" /></button>}
+                      </div>
+                    </article>
+                  ))
+                ) : notificationsError ? null : (
+                  <div className="px-4 py-8 text-center">
+                    <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"><Bell className="h-4 w-4" /></span>
+                    <p className="mt-2 text-xs font-bold text-slate-700">You’re all caught up</p>
+                    <p className="mt-1 text-[10px] text-slate-500">New account notifications will appear here.</p>
+                  </div>
+                )}
+              </div>
+              <div className="border-t border-slate-100 p-2">
+                <button type="button" onClick={() => onNavigate?.("Notifications")} className="w-full rounded-lg px-3 py-2 text-center text-xs font-bold text-emerald-700 hover:bg-emerald-50">View all notifications</button>
+              </div>
+            </section>
+          )}
+        </div>
+        <PropertyAdminAccountMenu displayName={displayName} unreadCount={unreadCount} activeView={title} onNavigate={onNavigate} />
       </div>
     </header>
+    {mobileNavOpen && (
+      <div className="fixed inset-0 z-50 bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setMobileNavOpen(false)}>
+        <aside className="property-admin-sidebar flex h-full w-72 flex-col p-4 text-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
+          <div className="mb-2 flex items-center justify-between border-b border-white/15 pb-3">
+            <span className="text-sm font-black">Property Admin</span>
+            <button type="button" onClick={() => setMobileNavOpen(false)} className="rounded-lg p-2 hover:bg-white/10" aria-label="Close navigation"><X className="h-5 w-5" /></button>
+          </div>
+          <PropertyAdminNav active={title === "System Settings" ? "Settings" : title} totals={{ approved: 0 }} onNavigate={(label) => { setMobileNavOpen(false); onNavigate(label); }} compact />
+        </aside>
+      </div>
+    )}
+    </>
   );
 }
 
@@ -241,14 +592,40 @@ function StatCard({ title, value, subtitle, icon: Icon, tone }) {
   );
 }
 function Status({ value }) {
+  const normalized = String(value || "").toLowerCase();
+  const tone = normalized.includes("reject") || normalized.includes("cancel")
+    ? "bg-rose-100 text-rose-700"
+    : ["approved", "authorized", "assigned", "issued", "completed"].some((status) => normalized.includes(status))
+      ? "bg-emerald-100 text-emerald-700"
+      : "bg-amber-100 text-amber-700";
   return (
-    <span
-      className={`rounded px-2 py-1 text-[10px] font-bold ${value === "Authorized" || value === "Assigned" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}
-    >
+    <span className={`rounded-md px-2.5 py-1.5 text-xs font-bold ${tone}`}>
       {value}
     </span>
   );
 }
+
+const formatRequestStatus = (status) => {
+  const rawStatus = String(status || "Unknown");
+  const normalized = rawStatus.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const labels = {
+    pending_head_approval: "Pending Head Approval",
+    approved_head: "Approved by Head",
+    authorized: "Authorized",
+    assigned: "Assigned",
+    ready_for_issue: "Ready for Issue",
+    partially_issued: "Partially Issued",
+    issued: "Issued",
+    transaction_recorded: "Transaction Recorded",
+    completed: "Completed",
+    head_rejected: "Rejected by Head",
+    rejected_by_head: "Rejected by Head",
+    rejected_by_property_admin: "Rejected by Property Admin",
+    cancelled: "Cancelled",
+    canceled: "Cancelled",
+  };
+  return labels[normalized] || rawStatus.replace(/[_-]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+};
 function Donut() {
   return (
     <div className="flex items-center gap-5">
@@ -323,7 +700,7 @@ function Trend() {
       </div>
       <div className="mt-3 flex justify-center gap-4 text-[10px]">
         <span>
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-700 text-xs font-black text-white">{displayName.charAt(0)}</span>
+          <i className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-700" />
           Approved
         </span>
         <span>
@@ -406,7 +783,7 @@ function PropertyAdminApprovedView({ onNavigate }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <div className="mx-auto max-w-[1180px] space-y-5 p-5 lg:p-8">
+    <div className="w-full max-w-none space-y-5 p-5 lg:p-8">
       <div>
         <p className="text-xs font-bold text-emerald-700">
           Dashboard <span className="px-1 text-slate-400">›</span> Approved
@@ -545,7 +922,7 @@ function PropertyAdminApprovedView({ onNavigate }) {
               Export
             </button>
           </div>
-          <table className="w-full min-w-[950px] text-left text-[10px]">
+          <table className="w-full min-w-[950px] text-left text-xs">
             <thead className="bg-slate-50">
               <tr>
                 {[
@@ -811,7 +1188,7 @@ function LegacyPropertyAdminLocationsView() {
   };
   const action = (message) => setNotice(`Smart locations: ${message}`);
   return (
-    <div className="mx-auto max-w-[1180px] space-y-5 p-5 lg:p-8">
+    <div className="w-full max-w-none space-y-5 p-5 lg:p-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-bold text-emerald-700">
@@ -1064,16 +1441,17 @@ void LegacyPropertyAdminLocationsView;
 function PropertyAdminLocationsView() {
   return <MasterDataManagementView kind="locations" />;
 }
+void PropertyAdminLocationsView;
 
-function PropertyAdminAuditView() {
+function LegacyPropertyAdminAuditView() {
   const [query, setQuery] = useState("");
   const [module, setModule] = useState("All Modules");
   const [actionType, setActionType] = useState("All Actions");
   const [notice, setNotice] = useState("");
-  const [liveActivities, setLiveActivities] = useState([]);
-  const [auditLoading, setAuditLoading] = useState(true);
+  const [liveActivities] = useState([]);
+  const [auditLoading] = useState(true);
   const [auditPage, setAuditPage] = useState(1);
-  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditTotal] = useState(0);
   const auditPageSize = 10;
   const activities = [
     [
@@ -1177,13 +1555,6 @@ function PropertyAdminAuditView() {
       "Success",
     ],
   ];
-  useEffect(() => {
-    setAuditLoading(true);
-    reportService.auditLog({ page: auditPage, limit: auditPageSize, search: query, module: module === "All Modules" ? "" : module, action: actionType === "All Actions" ? "" : actionType })
-      .then(({ data }) => { setLiveActivities((data.data || []).map((entry) => [new Date(entry.createdAt).toLocaleString(), entry.actor?.name || "System", entry.actorRole || "", entry.module || entry.entity || "System", entry.action || "UPDATE", entry.description || entry.action || "Activity recorded", "", entry.severity === "critical" ? "Critical" : "Success"])); setAuditTotal(data.pagination?.total || 0); })
-      .catch(() => setNotice("Unable to load live audit logs."))
-      .finally(() => setAuditLoading(false));
-  }, [query, module, actionType, auditPage]);
   const visibleActivities = (liveActivities.length ? liveActivities : activities).filter(
     (activity) =>
       `${activity[1]} ${activity[3]} ${activity[5]}`
@@ -1473,6 +1844,8 @@ function PropertyAdminAuditView() {
     </div>
   );
 }
+
+void LegacyPropertyAdminAuditView;
 
 function PropertyAdminAuthorizeView() {
   const [requests, setRequests] = useState([
@@ -1864,11 +2237,12 @@ function PropertyAdminAuthorizeView() {
   );
 }
 
-function PropertyAdminNotificationsView() {
-  const { notifications: liveNotifications, unreadCount, markRead: markPersistedRead, markAllRead: markPersistedAllRead } = useNotifications();
+function PropertyAdminNotificationsView({ onNavigate }) {
+  const { notifications: liveNotifications, unreadCount, pagination, loading, error: notificationError, refresh, markRead: markPersistedRead, markAllRead: markPersistedAllRead } = useNotifications();
   const notifications = liveNotifications.map((notification) => [notification.title, notification.message, notification.type?.includes("stock") ? "Inventory" : notification.type?.includes("request") || notification.type?.includes("asset") ? "Requests" : notification.type?.includes("document") ? "Reports" : "System", new Date(notification.createdAt).toLocaleString(), notification.read ? "Read" : "Unread", notification.type?.includes("stock") || notification.type?.includes("lost") ? "amber" : "blue", notification._id]);
   const [tab, setTab] = useState("All");
   const [notice, setNotice] = useState("");
+  const [actionError, setActionError] = useState("");
   const [notificationPage, setNotificationPage] = useState(1);
   const notificationPageSize = 5;
   const visible = notifications.filter(
@@ -1880,8 +2254,30 @@ function PropertyAdminNotificationsView() {
   const notificationPageCount = Math.max(1, Math.ceil(visible.length / notificationPageSize));
   const currentNotificationPage = Math.min(notificationPage, notificationPageCount);
   const pagedNotifications = visible.slice((currentNotificationPage - 1) * notificationPageSize, currentNotificationPage * notificationPageSize);
-  const markAllRead = async () => { await markPersistedAllRead(); setNotice("All notifications marked as read."); };
-  const markRead = async (title) => { const notification = liveNotifications.find((entry) => entry.title === title); if (!notification) return; await markPersistedRead(notification._id); setNotice(`${title} marked as read.`); };
+  const markAllRead = async () => {
+    try {
+      await markPersistedAllRead();
+      setActionError("");
+      setNotice("All notifications marked as read.");
+    } catch (requestError) {
+      setNotice("");
+      setActionError(requestError.response?.data?.message || "Unable to mark notifications as read.");
+    }
+  };
+  const markRead = async (id, title) => {
+    try {
+      await markPersistedRead(id);
+      setActionError("");
+      setNotice(`${title} marked as read.`);
+    } catch (requestError) {
+      setNotice("");
+      setActionError(requestError.response?.data?.message || "Unable to update this notification.");
+    }
+  };
+  const totalCount = pagination.total || liveNotifications.length;
+  const readCount = Math.max(0, totalCount - unreadCount);
+  const unreadPercent = totalCount ? Math.round((unreadCount / totalCount) * 100) : 0;
+  const readPercent = totalCount ? 100 - unreadPercent : 0;
   const tone = {
     amber: "bg-amber-50 text-amber-600",
     blue: "bg-blue-50 text-blue-700",
@@ -1889,7 +2285,7 @@ function PropertyAdminNotificationsView() {
     purple: "bg-purple-50 text-purple-700",
   };
   return (
-    <div className="mx-auto max-w-[1180px] space-y-5 p-5 lg:p-8">
+    <div className="w-full max-w-none space-y-5 p-5 lg:p-8">
       <div>
         <p className="text-xs font-bold text-emerald-700">
           Dashboard <span className="px-1 text-slate-400">›</span> Notifications
@@ -1898,7 +2294,7 @@ function PropertyAdminNotificationsView() {
           Notifications
         </h2>
         <p className="mt-1 text-[11px] text-slate-500">
-          View and manage all system notifications.
+          View recent notifications and manage their read status.
         </p>
       </div>
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -1914,11 +2310,9 @@ function PropertyAdminNotificationsView() {
                 {item}{" "}
                 <span className="ml-1 rounded bg-slate-100 px-1.5">
                   {item === "All"
-                    ? notifications.length
+                    ? totalCount
                     : item === "Unread"
-                      ? notifications.filter(
-                          (notification) => notification[4] === "Unread",
-                        ).length
+                      ? unreadCount
                       : notifications.filter(
                           (notification) => notification[2] === item,
                         ).length}
@@ -1937,7 +2331,7 @@ function PropertyAdminNotificationsView() {
           </button>
           <button
             type="button"
-            onClick={() => setNotice("Notification settings opened.")}
+            onClick={() => onNavigate?.("Settings")}
             className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white"
           >
             Notification Settings
@@ -1949,10 +2343,13 @@ function PropertyAdminNotificationsView() {
           <h3 className="text-sm font-extrabold">
             {tab === "All" ? "Today" : tab}
           </h3>
+          {loading && <p role="status" className="rounded-lg border border-slate-200 bg-white p-5 text-xs text-slate-500">Loading notifications...</p>}
+          {notificationError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"><span>The notification request failed.</span><button type="button" onClick={() => refresh().catch(() => undefined)} className="font-bold underline">Retry</button></div>}
+          {!loading && !notificationError && pagedNotifications.length === 0 && <p className="rounded-lg border border-slate-200 bg-white p-5 text-xs text-slate-500">No notifications match this view.</p>}
           {pagedNotifications.map(
-            ([title, description, category, time, status, color]) => (
+            ([title, description, category, time, status, color, id]) => (
               <article
-                key={title}
+                key={id}
                 className={`flex items-start gap-3 rounded-xl border p-5 shadow-sm ${status === "Unread" ? `border-${color}-200 ${tone[color]}` : "border-slate-200 bg-white"}`}
               >
                 <span
@@ -1976,8 +2373,9 @@ function PropertyAdminNotificationsView() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => markRead(title)}
-                  className={`rounded-lg border px-3 py-1.5 text-[9px] font-bold ${status === "Unread" ? "border-amber-200 text-amber-700" : "border-emerald-200 text-emerald-700"}`}
+                  disabled={status === "Read"}
+                  onClick={() => markRead(id, title)}
+                  className={`rounded-lg border px-3 py-1.5 text-[9px] font-bold disabled:cursor-default disabled:opacity-60 ${status === "Unread" ? "border-amber-200 text-amber-700" : "border-emerald-200 text-emerald-700"}`}
                 >
                   {status}
                 </button>
@@ -1986,8 +2384,7 @@ function PropertyAdminNotificationsView() {
             ),
           )}
           <p className="text-[10px] text-slate-500">
-            Showing {visible.length ? (currentNotificationPage - 1) * notificationPageSize + 1 : 0} to {Math.min(currentNotificationPage * notificationPageSize, visible.length)} of {visible.length}{" "}
-            notifications
+            Showing {visible.length ? (currentNotificationPage - 1) * notificationPageSize + 1 : 0} to {Math.min(currentNotificationPage * notificationPageSize, visible.length)} of {visible.length} loaded recent notifications ({totalCount} total)
           </p>
           <div className="flex items-center justify-between text-[10px] text-slate-500"><span>Page {currentNotificationPage} of {notificationPageCount}</span><div className="flex gap-2"><button type="button" disabled={currentNotificationPage === 1} onClick={() => setNotificationPage((page) => page - 1)} className="rounded border border-slate-200 px-2 py-1 disabled:opacity-40">Previous</button><button type="button" disabled={currentNotificationPage === notificationPageCount} onClick={() => setNotificationPage((page) => page + 1)} className="rounded border border-slate-200 px-2 py-1 disabled:opacity-40">Next</button></div></div>
         </div>
@@ -1997,7 +2394,7 @@ function PropertyAdminNotificationsView() {
             <div
               className="mx-auto mt-4 h-28 w-28 rounded-full"
               style={{
-                background: "conic-gradient(#f59e0b 0 50%, #2f9e52 50% 100%)",
+                background: `conic-gradient(#f59e0b 0 ${unreadPercent}%, #2f9e52 ${unreadPercent}% 100%)`,
               }}
             >
               <div className="flex h-full items-center justify-center p-6">
@@ -2011,28 +2408,18 @@ function PropertyAdminNotificationsView() {
               <p>
                 Unread{" "}
                 <b className="float-right">
-                  {
-                    notifications.filter(
-                      (notification) => notification[4] === "Unread",
-                    ).length
-                  }{" "}
-                  (40%)
+                  {unreadCount} ({unreadPercent}%)
                 </b>
               </p>
               <p>
                 Read{" "}
                 <b className="float-right">
-                  {
-                    notifications.filter(
-                      (notification) => notification[4] === "Read",
-                    ).length
-                  }{" "}
-                  (60%)
+                  {readCount} ({readPercent}%)
                 </b>
               </p>
               <p>
                 Total{" "}
-                <b className="float-right">{notifications.length} (100%)</b>
+                <b className="float-right">{totalCount} (100%)</b>
               </p>
             </div>
           </div>
@@ -2070,29 +2457,22 @@ function PropertyAdminNotificationsView() {
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <h3 className="text-xs font-extrabold">Recent Activity</h3>
+            <h3 className="text-xs font-extrabold">Recent Notifications</h3>
             <div className="mt-3 space-y-3 text-[10px]">
-              <p>
-                New authorization request REQ-2025-0012{" "}
-                <span className="block text-slate-500">10:24 AM</span>
-              </p>
-              <p>
-                System backup completed{" "}
-                <span className="block text-slate-500">08:15 AM</span>
-              </p>
-              <p>
-                Request REQ-2025-0011 authorized{" "}
-                <span className="block text-slate-500">
-                  Yesterday, 03:45 PM
-                </span>
-              </p>
+              {liveNotifications.slice(0, 3).map((notification) => (
+                <p key={notification._id}>
+                  {notification.title}
+                  <span className="block text-slate-500">{new Date(notification.createdAt).toLocaleString()}</span>
+                </p>
+              ))}
+              {!liveNotifications.length && !loading && <p className="text-slate-500">No recent notifications.</p>}
             </div>
             <button
               type="button"
-              onClick={() => setNotice("All notification activity opened.")}
+              onClick={() => onNavigate?.("Audit Logs")}
               className="mt-3 text-[10px] font-bold text-emerald-700"
             >
-              View all activity →
+              View audit activity →
             </button>
           </div>
         </aside>
@@ -2105,11 +2485,12 @@ function PropertyAdminNotificationsView() {
           {notice}
         </p>
       )}
+      {actionError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">{actionError}</p>}
     </div>
   );
 }
 
-function PropertyAdminReportsView() {
+function LegacyPropertyAdminReportsView() {
   const [reportType, setReportType] = useState("All Reports");
   const [department, setDepartment] = useState("All Departments");
   const [category, setCategory] = useState("All Categories");
@@ -2419,7 +2800,7 @@ function PropertyAdminReportsView() {
               {reports.length} reports
             </span>
           </div>
-          <table className="w-full min-w-[850px] text-left text-[10px]">
+          <table className="w-full min-w-[850px] text-left text-xs">
             <thead className="bg-slate-50">
               <tr>
                 {[
@@ -2548,6 +2929,8 @@ function PropertyAdminReportsView() {
     </div>
   );
 }
+
+void LegacyPropertyAdminReportsView;
 
 function PropertyAdminAssignView() {
   const [requests, setRequests] = useState([
@@ -3879,12 +4262,12 @@ function PropertyAdminInventoryView() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  return <div className="mx-auto max-w-[1180px] space-y-5 p-5 lg:p-8">
+  return <div className="w-full max-w-none space-y-5 p-5 lg:p-8">
     <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-bold text-emerald-700">Dashboard / Inventory Overview</p><h2 className="mt-1 text-2xl font-extrabold text-[#004d25]">Inventory Overview</h2><p className="mt-1 text-[11px] text-slate-500">Live stock records, current values, and item locations.</p></div><div className="flex gap-2"><button type="button" onClick={() => void loadInventory()} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-700 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />Refresh</button><button type="button" onClick={exportInventory} disabled={!records.length} className="inline-flex items-center gap-2 rounded-lg bg-[#004d25] px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50"><Download className="h-3.5 w-3.5" />Export page</button></div></header>
     {notice && <p role="status" className="rounded-lg bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">{notice}</p>}
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">{error}</p>}
     <section className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-[10px] font-bold text-slate-500">Matching records</p><p className="mt-2 text-2xl font-black">{pagination.total}</p></div><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-[10px] font-bold text-amber-700">Low stock on this page</p><p className="mt-2 text-2xl font-black">{records.filter((entry) => Number(entry.quantityOnHand || 0) <= Number(entry.reorderLevel || 0)).length}</p></div><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-[10px] font-bold text-red-700">Out of stock on this page</p><p className="mt-2 text-2xl font-black">{records.filter((entry) => Number(entry.quantityOnHand || 0) <= 0).length}</p></div></section>
-    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4"><label className="relative min-w-[240px] flex-1 text-[10px] font-bold">Search inventory<input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Item name or code" className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs font-normal outline-none focus:border-emerald-600" /></label><span className="text-[10px] text-slate-500">{pagination.total} matching items</span></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-[10px]"><thead className="bg-slate-50 text-slate-600"><tr>{["Item", "Code", "Category", "Location", "Quantity", "Reorder level", "Unit cost", "Action"].map((heading) => <th key={heading} className="px-3 py-3 font-bold">{heading}</th>)}</tr></thead><tbody>{loading ? <tr><td colSpan="8" className="px-3 py-10 text-center text-slate-500">Loading inventory...</td></tr> : records.length ? records.map((entry) => { const item = entry.item || {}; const quantity = Number(entry.quantityOnHand || 0); const reorder = Number(entry.reorderLevel || 0); const status = quantity <= 0 ? "Out of stock" : quantity <= reorder ? "Low stock" : "In stock"; return <tr key={item._id} className="border-t border-slate-100"><td className="px-3 py-3 font-semibold">{item.name || "Unnamed item"}</td><td className="px-3 py-3">{item.code || "-"}</td><td className="px-3 py-3">{item.category?.name || "Uncategorized"}</td><td className="px-3 py-3">{entry.location || "Unassigned"}</td><td className="px-3 py-3 font-bold">{quantity} {item.unit || ""}</td><td className="px-3 py-3">{reorder}</td><td className="px-3 py-3">{Number(item.unitCost || 0).toLocaleString()} ETB</td><td className="px-3 py-3"><button type="button" onClick={() => { setEditingItem(entry); setUnitCost(String(item.unitCost || "")); setReason(""); }} className="rounded-md border border-emerald-200 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-50">Update cost</button><span className={`ml-2 rounded px-2 py-1 font-bold ${status === "In stock" ? "bg-emerald-50 text-emerald-700" : status === "Low stock" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-700"}`}>{status}</span></td></tr>; }) : <tr><td colSpan="8" className="px-3 py-10 text-center text-slate-500">No inventory items match this search.</td></tr>}</tbody></table></div><DashboardPagination page={page} pageCount={Math.max(1, pagination.pages || 1)} total={pagination.total || 0} pageSize={pageSize} onPageChange={setPage} /></section>
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4"><label className="relative min-w-[240px] flex-1 text-xs font-bold">Search inventory<input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Item name or code" className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm font-normal outline-none focus:border-emerald-600" /></label><span className="text-xs text-slate-500">{pagination.total} matching items</span></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-xs"><thead className="bg-slate-50 text-slate-600"><tr>{["Item", "Code", "Category", "Location", "Quantity", "Reorder level", "Unit cost", "Action"].map((heading) => <th key={heading} className="px-3 py-3 font-bold">{heading}</th>)}</tr></thead><tbody>{loading ? <tr><td colSpan="8" className="px-3 py-10 text-center text-slate-500">Loading inventory...</td></tr> : records.length ? records.map((entry) => { const item = entry.item || {}; const quantity = Number(entry.quantityOnHand || 0); const reorder = Number(entry.reorderLevel || 0); const status = quantity <= 0 ? "Out of stock" : quantity <= reorder ? "Low stock" : "In stock"; return <tr key={item._id} className="border-t border-slate-100"><td className="px-3 py-3 font-semibold">{item.name || "Unnamed item"}</td><td className="px-3 py-3">{item.code || "-"}</td><td className="px-3 py-3">{item.category?.name || "Uncategorized"}</td><td className="px-3 py-3">{entry.location || "Unassigned"}</td><td className="px-3 py-3 font-bold">{quantity} {item.unit || ""}</td><td className="px-3 py-3">{reorder}</td><td className="px-3 py-3">{Number(item.unitCost || 0).toLocaleString()} ETB</td><td className="px-3 py-3"><button type="button" onClick={() => { setEditingItem(entry); setUnitCost(String(item.unitCost || "")); setReason(""); }} className="rounded-md border border-emerald-200 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-50">Update cost</button><span className={`ml-2 rounded px-2 py-1 font-bold ${status === "In stock" ? "bg-emerald-50 text-emerald-700" : status === "Low stock" ? "bg-amber-50 text-amber-700" : "bg-red-50 text-red-700"}`}>{status}</span></td></tr>; }) : <tr><td colSpan="8" className="px-3 py-10 text-center text-slate-500">No inventory items match this search.</td></tr>}</tbody></table></div><DashboardPagination page={page} pageCount={Math.max(1, pagination.pages || 1)} total={pagination.total || 0} pageSize={pageSize} onPageChange={setPage} /></section>
     {editingItem && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="presentation" onClick={() => setEditingItem(null)}><form onSubmit={updateUnitCost} className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="inventory-cost-title" onClick={(event) => event.stopPropagation()}><div className="flex items-start justify-between"><div><p className="text-[10px] font-bold uppercase text-emerald-700">Inventory update</p><h3 id="inventory-cost-title" className="mt-1 text-lg font-extrabold">Update unit cost</h3><p className="mt-1 text-xs text-slate-500">{editingItem.item?.name}</p></div><button type="button" onClick={() => setEditingItem(null)} aria-label="Close cost editor" className="rounded p-1 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button></div><label className="block text-xs font-bold">Unit cost (ETB)<input type="number" min="0" step="0.01" required value={unitCost} onChange={(event) => setUnitCost(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><label className="block text-xs font-bold">Reason<input required value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><div className="flex justify-end gap-2"><button type="button" onClick={() => setEditingItem(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold">Cancel</button><button type="submit" disabled={loading} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{loading ? "Saving..." : "Save cost"}</button></div></form></div>}
   </div>;
 }
@@ -3896,14 +4279,25 @@ function PropertyAdminItemsView({ onNavigate }) {
 void LegacyPropertyAdminItemsView;
 
 function PropertyAdminProfileView({ displayName }) {
+  const { user, login } = useAuth();
+  const { notifications: profileNotifications, loading: activityLoading, error: activityError } = useNotifications({ limit: 5 });
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const fileInputRef = useRef(null);
-  const [profilePhoto, setProfilePhoto] = useState(() => getStoredPropertyAdminProfilePhoto());
+  const [profilePhoto, setProfilePhoto] = useState(() => user?.profilePhoto || "");
+  const [profile, setProfile] = useState(() => ({
+    name: user?.name || displayName || "",
+    email: user?.email || "",
+    phone: user?.phone || "",
+    department: user?.department || "",
+    campus: user?.campus || "",
+  }));
   const { language, setLanguage } = useLanguage();
   const { darkMode, setDarkMode } = useDarkMode();
-  const [emailNotifications, setEmailNotifications] = useState(() => localStorage.getItem("propertyAdminEmailNotifications") !== "false");
+  const [emailNotifications, setEmailNotifications] = useState(Boolean(user?.notificationPreferences?.email));
   const [notice, setNotice] = useState("");
-  const initials = (displayName || "PA")
+  const [error, setError] = useState("");
+  const initials = (profile.name || "PA")
     .split(" ")
     .filter(Boolean)
     .slice(0, 2)
@@ -3919,42 +4313,100 @@ function PropertyAdminProfileView({ displayName }) {
     setDarkMode(value === "Dark");
     setNotice(`${value} theme selected.`);
   };
-  const updateEmailNotifications = (value) => {
-    setEmailNotifications(value);
-    localStorage.setItem("propertyAdminEmailNotifications", String(value));
-    setNotice(`Email notifications ${value ? "enabled" : "disabled"}.`);
+  const updateField = (field) => (event) => {
+    setProfile((current) => ({ ...current, [field]: event.target.value }));
+    setError("");
+    setNotice("");
   };
-  const saveProfile = () => {
-    setEditing(false);
-    setNotice("Profile information saved successfully.");
+  const saveProfile = async () => {
+    if (profile.name.trim().length < 2 || !profile.email.trim()) {
+      setError("Enter a name and email address before saving.");
+      return;
+    }
+    const phoneError = validateEthiopianPhone(profile.phone);
+    if (phoneError) {
+      setError(phoneError);
+      return;
+    }
+    if (profile.department && !DEPARTMENTS.includes(profile.department) && profile.department !== user?.department) {
+      setError("Choose a valid department.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const updates = {
+        name: profile.name.trim(),
+        email: profile.email.trim(),
+        phone: normalizeEthiopianPhone(profile.phone),
+        campus: profile.campus.trim(),
+      };
+      if (profile.department && DEPARTMENTS.includes(profile.department)) updates.department = profile.department.trim();
+      const response = await authService.updateProfile(updates);
+      if (!response.data?.data) throw new Error("The server did not return the updated profile.");
+      login(response.data.data);
+      setProfile((current) => ({ ...current, phone: normalizeEthiopianPhone(current.phone) }));
+      setEditing(false);
+      setNotice("Profile information saved to your account.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || requestError.message || "Unable to save profile information.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const updateEmailNotifications = async (value) => {
+    setError("");
+    try {
+      const response = await authService.updateProfile({
+        name: user.name,
+        email: user.email,
+        phone: user.phone || "",
+        notificationPreferences: { email: value },
+      });
+      if (!response.data?.data) throw new Error("The server did not return updated notification preferences.");
+      login(response.data.data);
+      setEmailNotifications(value);
+      setNotice(`Email notifications ${value ? "enabled" : "disabled"} for your account.`);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || requestError.message || "Unable to save notification preferences.");
+    }
   };
   const handlePhotoSelection = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setNotice("Please choose a valid image file for your profile photo.");
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setError(file.size > 2 * 1024 * 1024 ? "Profile photo must be smaller than 2 MB." : "Please choose a valid image file for your profile photo.");
       event.target.value = "";
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const imageData = String(reader.result || "");
-      localStorage.setItem(PROPERTY_ADMIN_PROFILE_PHOTO_KEY, imageData);
-      setProfilePhoto(imageData);
-      window.dispatchEvent(new Event("bdu:property-admin-photo-updated"));
-      setNotice("Profile photo updated successfully.");
-      event.target.value = "";
+      setSaving(true);
+      setError("");
+      try {
+        const updatedUser = await authService.updateProfilePhoto(user, imageData);
+        login(updatedUser);
+        setProfilePhoto(updatedUser.profilePhoto || imageData);
+        window.dispatchEvent(new Event("bdu:property-admin-photo-updated"));
+        setNotice("Profile photo saved to your account.");
+      } catch (requestError) {
+        setError(requestError.response?.data?.message || requestError.message || "Unable to save the profile photo.");
+      } finally {
+        setSaving(false);
+        event.target.value = "";
+      }
     };
     reader.onerror = () => {
-      setNotice("Unable to read the selected image. Please try another photo.");
+      setError("Unable to read the selected image. Please try another photo.");
       event.target.value = "";
     };
     reader.readAsDataURL(file);
   };
   return (
-    <div className="mx-auto max-w-[1180px] space-y-5 p-5 lg:p-8">
+    <div className="w-full max-w-none space-y-5 p-5 lg:p-8">
       <div>
         <p className="text-xs font-bold text-emerald-700">
           Dashboard <span className="px-1 text-slate-400">›</span> Profile
@@ -3964,39 +4416,32 @@ function PropertyAdminProfileView({ displayName }) {
           Manage your Property Administrator account and preferences.
         </p>
       </div>
-      <PropertyAdminSmartPanel
-        pendingRequests={6}
-        lowStockItems={23}
-        onNavigate={() =>
-          setNotice("Smart navigation is available from the dashboard sidebar.")
-        }
-      />
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           title="Full Name"
-          value={displayName}
-          subtitle="Property Administrator"
+          value={profile.name || "Not set"}
+          subtitle="Signed-in account"
           icon={UserRound}
           tone="text-blue-600"
         />
         <StatCard
           title="Department"
-          value="Property Administration"
-          subtitle="Administration Department"
+          value={profile.department || "Not set"}
+          subtitle={profile.campus || "Campus not set"}
           icon={BriefcaseIcon}
           tone="text-purple-600"
         />
         <StatCard
           title="Employee ID"
-          value="BDU-PA-0007"
-          subtitle="Joined Jan 15, 2023"
+          value={user?.employeeId || "Not assigned"}
+          subtitle={user?.createdAt ? `Joined ${new Date(user.createdAt).toLocaleDateString()}` : "Join date unavailable"}
           icon={ClipboardCheck}
           tone="text-emerald-600"
         />
         <StatCard
           title="Account Status"
-          value="Active"
-          subtitle="Last login: May 11, 2025"
+          value={user?.status || (user?.isActive ? "Active" : "Unknown")}
+          subtitle="Current account status"
           icon={ShieldAlert}
           tone="text-amber-600"
         />
@@ -4010,6 +4455,7 @@ function PropertyAdminProfileView({ displayName }) {
             </h3>
             <button
               type="button"
+              disabled={saving}
               onClick={() => (editing ? saveProfile() : setEditing(true))}
               className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-3 py-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50"
             >
@@ -4018,7 +4464,7 @@ function PropertyAdminProfileView({ displayName }) {
               ) : (
                 <Edit3 className="h-3.5 w-3.5" />
               )}
-              {editing ? "Save Profile" : "Edit Profile"}
+              {saving ? "Saving..." : editing ? "Save Profile" : "Edit Profile"}
             </button>
           </div>
           <div className="grid gap-6 p-5 md:grid-cols-[150px_minmax(0,1fr)]">
@@ -4027,7 +4473,7 @@ function PropertyAdminProfileView({ displayName }) {
                 {profilePhoto ? (
                   <img
                     src={profilePhoto}
-                    alt={`${displayName} profile`}
+                      alt={`${profile.name || displayName} profile`}
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -4036,21 +4482,22 @@ function PropertyAdminProfileView({ displayName }) {
                   </span>
                 )}
               </div>
-              <p className="mt-3 text-sm font-extrabold">{displayName}</p>
+              <p className="mt-3 text-sm font-extrabold">{profile.name || displayName}</p>
               <span className="text-[10px] text-slate-500">
                 Property Administrator
               </span>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/png,image/jpeg,image/webp"
                 onChange={handlePhotoSelection}
                 className="hidden"
               />
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => fileInputRef.current?.click()}
-                className="mx-auto mt-4 inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 hover:bg-slate-50"
+                className="mx-auto mt-4 inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
               >
                 <Camera className="h-3.5 w-3.5" />
                 Change Photo
@@ -4058,29 +4505,35 @@ function PropertyAdminProfileView({ displayName }) {
             </div>
             <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
               {[
-                ["Full Name", displayName],
-                ["Role", "Property Administrator"],
-                ["Email Address", "eyob.teshome@bdu.edu.et"],
-                ["Department", "Property Administration"],
-                ["Phone Number", "+251 91 234 5678"],
-                ["Office Location", "Main Campus, Admin Building"],
-                ["Gender", "Male"],
-                ["Employee ID", "BDU-PA-0007"],
-                ["Date of Birth", "May 12, 1996"],
-                ["Joined Date", "Jan 15, 2023"],
-                ["Nationality", "Ethiopian"],
-                ["Status", "Active"],
-              ].map(([label, value]) => (
+                { label: "Full Name", value: profile.name, field: "name" },
+                { label: "Role", value: "Property Administrator" },
+                { label: "Email Address", value: profile.email, field: "email" },
+                { label: "Department", value: profile.department, field: "department" },
+                { label: "Phone Number", value: profile.phone, field: "phone" },
+                { label: "Campus", value: profile.campus, field: "campus" },
+                { label: "Employee ID", value: user?.employeeId || "Not assigned" },
+                { label: "Status", value: user?.status || (user?.isActive ? "Active" : "Unknown") },
+              ].map(({ label, value, field }) => (
                 <label
                   key={label}
                   className="text-[10px] font-bold text-slate-500"
                 >
                   {label}
-                  {editing ? (
-                    <input
-                      defaultValue={value}
-                      className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-semibold text-slate-800 outline-none focus:border-emerald-500"
-                    />
+                  {editing && field ? (
+                    field === "department" ? (
+                      <select value={profile.department} onChange={updateField(field)} disabled={saving} className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11px] font-semibold text-slate-800 outline-none focus:border-emerald-500 disabled:bg-slate-50">
+                        {profile.department && !DEPARTMENTS.includes(profile.department) && <option value={profile.department}>{profile.department} (unchanged)</option>}
+                        {!profile.department && <option value="">Not set</option>}
+                        {DEPARTMENTS.map((department) => <option key={department}>{department}</option>)}
+                      </select>
+                    ) : <input
+                        type={field === "email" ? "email" : "text"}
+                        value={profile[field]}
+                        onChange={updateField(field)}
+                        disabled={saving}
+                        required={field === "name" || field === "email"}
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-semibold text-slate-800 outline-none focus:border-emerald-500 disabled:bg-slate-50"
+                      />
                   ) : (
                     <span className="mt-1.5 block text-[11px] font-semibold text-slate-800">
                       {value}
@@ -4089,6 +4542,28 @@ function PropertyAdminProfileView({ displayName }) {
                 </label>
               ))}
             </div>
+            {editing && (
+              <div className="mt-4 flex justify-end">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setProfile({
+                      name: user?.name || "",
+                      email: user?.email || "",
+                      phone: user?.phone || "",
+                      department: user?.department || "",
+                      campus: user?.campus || "",
+                    });
+                    setEditing(false);
+                    setError("");
+                  }}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </div>
         <div className="space-y-5">
@@ -4110,46 +4585,34 @@ function PropertyAdminProfileView({ displayName }) {
                 </button>
               </div>
               <div className="flex justify-between py-3">
-                <span>Two-Factor Authentication</span>
-                <b className="rounded bg-emerald-50 px-2 py-1 text-[10px] text-emerald-700">
-                  Enabled
-                </b>
+                <span>Account status</span>
+                <span>{user?.status || (user?.isActive ? "Active" : "Unknown")}</span>
               </div>
               <div className="flex justify-between py-3">
-                <span>Last Password Change</span>
-                <span>Apr 20, 2025 09:15 AM</span>
-              </div>
-              <div className="flex justify-between py-3">
-                <span>Login Devices</span>
-                <span>3 Active Devices</span>
+                <span>Employee ID</span>
+                <span>{user?.employeeId || "Not assigned"}</span>
               </div>
             </div>
           </section>
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="flex items-center gap-2 text-sm font-extrabold">
               <History className="h-4 w-4 text-purple-700" />
-              Recent Activity
+              Recent Notifications
             </h3>
             <div className="mt-3 divide-y divide-slate-100 text-[10px]">
-              {[
-                ["Logged in to the system", "May 11, 2025 10:25 AM"],
-                ["Approved request REQ-2025-0112", "May 11, 2025 09:45 AM"],
-                ["Assigned item to storekeeper", "May 10, 2025 03:20 PM"],
-                ["Generated Inventory Summary Report", "May 09, 2025 11:10 AM"],
-                ["Logged out from the system", "May 08, 2025 05:30 PM"],
-              ].map(([activity, time]) => (
+              {activityLoading ? <p className="py-3 text-slate-500">Loading recent notifications...</p> : activityError ? <p role="alert" className="py-3 text-rose-700">Recent notifications could not be loaded.</p> : profileNotifications.length ? profileNotifications.map((notification) => (
                 <div
-                  key={activity}
+                  key={notification._id}
                   className="flex items-center justify-between gap-3 py-3"
                 >
                   <span className="font-semibold text-slate-700">
-                    {activity}
+                    {notification.title}
                   </span>
                   <time className="whitespace-nowrap text-slate-500">
-                    {time}
+                    {new Date(notification.createdAt).toLocaleString()}
                   </time>
                 </div>
-              ))}
+              )) : <p className="py-3 text-slate-500">No recent notifications.</p>}
             </div>
           </section>
         </div>
@@ -4216,6 +4679,7 @@ function PropertyAdminProfileView({ displayName }) {
           {notice}
         </p>
       )}
+      {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700" role="alert">{error}</p>}
     </div>
   );
 }
@@ -4233,9 +4697,9 @@ function BriefcaseIcon({ className }) {
   );
 }
 
-function PropertyAdminProfileShell({ displayName, onNavigate, onLogout, view = "Profile", pendingCount = 0, notificationCount = 0 }) {
+function PropertyAdminProfileShell({ displayName, onNavigate, view = "Profile", pendingCount = 0, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4265,36 +4729,16 @@ function PropertyAdminProfileShell({ displayName, onNavigate, onLogout, view = "
                   {pendingCount}
                 </span>
               )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  {notificationCount}
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title={view === "Settings" ? "System Settings" : view}
+          recentRequests={recentRequests}
         />
         {view === "Settings" ? <PropertyAdminSettingsView onNavigate={onNavigate} /> : <PropertyAdminProfileView displayName={displayName} />}
       </main>
@@ -4302,13 +4746,13 @@ function PropertyAdminProfileShell({ displayName, onNavigate, onLogout, view = "
   );
 }
 
-function PropertyAdminSettingsShell({ displayName, onNavigate, onLogout }) {
-  return <PropertyAdminProfileShell displayName={displayName} onNavigate={onNavigate} onLogout={onLogout} view="Settings" />;
+function PropertyAdminSettingsShell({ displayName, onNavigate, recentRequests = [] }) {
+  return <PropertyAdminProfileShell displayName={displayName} onNavigate={onNavigate} view="Settings" recentRequests={recentRequests} />;
 }
 
-function PropertyAdminAssignShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminAssignShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4333,41 +4777,16 @@ function PropertyAdminAssignShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Assign to Storekeeper"
+          recentRequests={recentRequests}
         />
         <PropertyAdminRequestWorkflow mode="assign" />
       </main>
@@ -4375,9 +4794,9 @@ function PropertyAdminAssignShell({ displayName, onNavigate, onLogout }) {
   );
 }
 
-function PropertyAdminInventoryShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminInventoryShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4402,41 +4821,16 @@ function PropertyAdminInventoryShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Inventory Overview"
+          recentRequests={recentRequests}
         />
         <PropertyAdminInventoryView />
       </main>
@@ -4444,9 +4838,9 @@ function PropertyAdminInventoryShell({ displayName, onNavigate, onLogout }) {
   );
 }
 
-function PropertyAdminItemsShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminItemsShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4471,41 +4865,16 @@ function PropertyAdminItemsShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Items Management"
+          recentRequests={recentRequests}
         />
         <PropertyAdminItemsView onNavigate={onNavigate} />
       </main>
@@ -4513,23 +4882,35 @@ function PropertyAdminItemsShell({ displayName, onNavigate, onLogout }) {
   );
 }
 
-function PropertyAdminCategoriesShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminCategoriesShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
-        <div className="border-b border-white/15 px-3 py-4"><p className="text-[11px] font-bold">BDU Smart Store</p><p className="text-[10px] text-emerald-100">Property Administration</p></div>
-        <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-5">{navItems.map(([label, Icon]) => <button key={label} type="button" onClick={() => onNavigate(label)} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[10px] font-semibold ${label === "Categories" ? "bg-[#2563eb] text-white shadow-sm" : "text-emerald-50 hover:bg-white/10"}`}><Icon className="h-4 w-4 shrink-0" />{label}</button>)}</nav>
-        <button type="button" onClick={() => onNavigate("Settings")} className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"><Settings className="h-4 w-4" />Settings</button>
-        <button type="button" onClick={onLogout} className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white"><LogOut className="h-4 w-4" />Logout</button>
+        <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white p-1">
+            <img src={bduLogo} alt="BDU logo" className="h-full w-full object-contain" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-[11px] font-bold">BDU Smart Store</p>
+            <p className="text-[10px] text-emerald-100">Property Administration</p>
+          </div>
+        </div>
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-5">
+          {navItems.map(([label, Icon]) => (
+            <button key={label} type="button" onClick={() => onNavigate(label)} aria-current={label === "Categories" ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[10px] font-semibold ${label === "Categories" ? "bg-[#2563eb] text-white shadow-sm" : "text-emerald-50 hover:bg-white/10"}`}>
+              <Icon className="h-4 w-4 shrink-0" />{label}
+            </button>
+          ))}
+        </nav>
       </aside>
-      <main className="min-w-0 flex-1 p-6 lg:p-10"><PropertyAdminTopbar displayName={displayName} onNavigate={onNavigate} title="Categories" /><CategoriesManagementView /></main>
+      <main className="min-w-0 flex-1"><PropertyAdminTopbar displayName={displayName} onNavigate={onNavigate} title="Categories" recentRequests={recentRequests} /><CategoriesManagementView /></main>
     </div>
   );
 }
 
-function PropertyAdminApprovedShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminApprovedShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4554,41 +4935,16 @@ function PropertyAdminApprovedShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-orange-500 px-2 py-0.5 text-[10px]">
-                  4
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Approved Requests"
+          recentRequests={recentRequests}
         />
         <PropertyAdminApprovedView onNavigate={onNavigate} />
       </main>
@@ -4596,9 +4952,9 @@ function PropertyAdminApprovedShell({ displayName, onNavigate, onLogout }) {
   );
 }
 
-function PropertyAdminLocationsShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminLocationsShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4623,41 +4979,16 @@ function PropertyAdminLocationsShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Locations"
+          recentRequests={recentRequests}
         />
         <MasterDataManagementView kind="locations" onNavigate={onNavigate} />
       </main>
@@ -4665,9 +4996,9 @@ function PropertyAdminLocationsShell({ displayName, onNavigate, onLogout }) {
   );
 }
 
-function PropertyAdminAuditShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminAuditShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4692,51 +5023,26 @@ function PropertyAdminAuditShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Audit Logs"
+          recentRequests={recentRequests}
         />
-        <PropertyAdminAuditView />
+        <PropertyAdminAuditActivity />
       </main>
     </div>
   );
 }
 
-function PropertyAdminAuthorizeShell({ displayName, onNavigate, onLogout }) {
+function PropertyAdminAuthorizeShell({ displayName, onNavigate, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4761,46 +5067,16 @@ function PropertyAdminAuthorizeShell({ displayName, onNavigate, onLogout }) {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Authorize Requests" && (
-                <span className="ml-auto rounded-full bg-emerald-500 px-2 py-0.5 text-[10px]">
-                  5
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Authorize Requests"
+          recentRequests={recentRequests}
         />
         <PropertyAdminRequestWorkflow mode="authorize" />
       </main>
@@ -4811,10 +5087,10 @@ function PropertyAdminAuthorizeShell({ displayName, onNavigate, onLogout }) {
 function PropertyAdminNotificationsShell({
   displayName,
   onNavigate,
-  onLogout,
+  recentRequests = [],
 }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4839,51 +5115,26 @@ function PropertyAdminNotificationsShell({
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-emerald-500 px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title="Notifications"
+          recentRequests={recentRequests}
         />
-        <PropertyAdminNotificationsView />
+        <PropertyAdminNotificationsView onNavigate={onNavigate} />
       </main>
     </div>
   );
 }
 
-function PropertyAdminReportsShell({ displayName, onNavigate, onLogout, section = "Reports", children }) {
+function PropertyAdminReportsShell({ displayName, onNavigate, section = "Reports", children, recentRequests = [] }) {
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -4908,43 +5159,18 @@ function PropertyAdminReportsShell({ displayName, onNavigate, onLogout, section 
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              {label === "Approved Requests" && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
-                </span>
-              )}
-              {label === "Notifications" && (
-                <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
-                </span>
-              )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => onNavigate("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-emerald-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
       </aside>
       <main className="min-w-0 flex-1">
         <PropertyAdminTopbar
           displayName={displayName}
           onNavigate={onNavigate}
           title={section}
+          recentRequests={recentRequests}
         />
-        {children || <PropertyAdminReportsView />}
+        {children || <PropertyAdminLiveReports />}
       </main>
     </div>
   );
@@ -4953,8 +5179,30 @@ function PropertyAdminReportsShell({ displayName, onNavigate, onLogout, section 
 void PropertyAdminAuthorizeView;
 void PropertyAdminAssignView;
 
-function PropertyAdminHome({ displayName, totals, recentRequests, loading, error, unreadCount, onNavigate, onLogout }) {
+function PropertyAdminHome({
+  displayName,
+  profilePhoto,
+  totals,
+  recentRequests,
+  notifications,
+  notificationsLoading,
+  notificationsError,
+  unreadCount,
+  loading,
+  refreshing,
+  error,
+  onRefresh,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onNavigate,
+  onLogout,
+}) {
+  const { language } = useLanguage();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notificationsRef = useRef(null);
+  const notificationsTriggerRef = useRef(null);
   const allRequests = recentRequests || [];
   const [requestPage, setRequestPage] = useState(1);
   const pageSize = 5;
@@ -4965,64 +5213,360 @@ function PropertyAdminHome({ displayName, totals, recentRequests, loading, error
   const authorized = totals.authorized || 0;
   const assigned = totals.assigned || 0;
   const pendingAuthorization = Math.max(total - authorized, 0);
+  const authorizationPercent = total ? Math.min(100, Math.round((authorized / total) * 100)) : 0;
   const closeMobile = () => setMobileOpen(false);
   const navigate = (label) => { closeMobile(); onNavigate(label); };
+  const toggleSidebar = () => {
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      setSidebarCollapsed((collapsed) => !collapsed);
+      return;
+    }
+    setMobileOpen((open) => !open);
+  };
+  useEffect(() => {
+    if (!notificationsOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (notificationsRef.current && !notificationsRef.current.contains(event.target)) setNotificationsOpen(false);
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setNotificationsOpen(false);
+        notificationsTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [notificationsOpen]);
+  const notificationErrorMessage = notificationsError?.response?.data?.message
+    || (notificationsError ? "Unable to sync notifications. Check your connection and retry." : "");
+  const notificationLocale = language === "am" ? "am-ET" : "en-ET";
+  const metricsUnavailable = loading || Boolean(error);
   const statusRows = [
-    { label: "Approved", value: total, tone: "bg-blue-500" },
-    { label: "Authorized", value: authorized, tone: "bg-emerald-500" },
-    { label: "Assigned", value: assigned, tone: "bg-amber-500" },
+    { label: "Approved", value: metricsUnavailable ? null : total, tone: "bg-blue-500" },
+    { label: "Authorized", value: metricsUnavailable ? null : authorized, tone: "bg-emerald-500" },
+    { label: "Assigned", value: metricsUnavailable ? null : assigned, tone: "bg-amber-500" },
   ];
+  const recentRequestEmpty = loading
+    ? <AdminEmpty icon={RefreshCw} title="Loading recent requests" message="Fetching the latest request activity from the database." />
+    : error
+      ? <AdminEmpty icon={ShieldAlert} title="Recent requests unavailable" message="Live request data could not be loaded." action="Retry" onAction={onRefresh} />
+      : <AdminEmpty icon={ClipboardCheck} title="No recent requests" message="Live requests will appear here when they enter the property workflow." action="Open authorization" onAction={() => navigate("Authorize Requests")} />;
 
   return (
-    <div className="flex min-h-screen bg-[#f4f8f6] text-slate-900">
-      <aside className="hidden w-64 shrink-0 flex-col bg-[#063b27] text-white lg:flex"><PropertyAdminNav active="Dashboard" totals={totals} unreadCount={unreadCount} onNavigate={navigate} onLogout={onLogout} /></aside>
-      {mobileOpen && <div className="fixed inset-0 z-50 bg-slate-950/40 lg:hidden" role="presentation" onClick={closeMobile}><aside className="h-full w-72 bg-[#063b27] p-4 text-white shadow-2xl" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-between border-b border-white/15 pb-4"><span className="text-sm font-black">Property Admin</span><button type="button" onClick={closeMobile} className="rounded-lg p-2 hover:bg-white/10" aria-label="Close navigation"><X className="h-5 w-5" /></button></div><PropertyAdminNav active="Dashboard" totals={totals} unreadCount={unreadCount} onNavigate={navigate} onLogout={onLogout} compact /></aside></div>}
-      <main className="min-w-0 flex-1"><header className="sticky top-0 z-30 flex min-h-[76px] items-center justify-between border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-xl sm:px-6 lg:px-10"><div className="flex min-w-0 items-center gap-3"><button type="button" onClick={() => setMobileOpen(true)} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 lg:hidden" aria-label="Open navigation"><Menu className="h-5 w-5" /></button><div className="min-w-0"><p className="hidden text-[10px] font-extrabold uppercase tracking-[0.18em] text-emerald-700 sm:block">Operations control center</p><h1 className="truncate text-lg font-black tracking-tight text-slate-950 sm:text-xl">Good morning, {displayName.split(" ")[0]}</h1><p className="truncate text-xs text-slate-500">Manage authorization, assignment, and stock readiness.</p></div></div><div className="flex items-center gap-2 sm:gap-4"><div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 md:flex"><CalendarDays className="h-4 w-4 text-emerald-700" />{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</div><button type="button" onClick={() => navigate("Notifications")} className="relative rounded-xl border border-slate-200 bg-white p-2.5 text-slate-600 shadow-sm hover:border-emerald-200 hover:bg-emerald-50" aria-label="Open notifications"><Bell className="h-4 w-4" />{unreadCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadCount}</span>}</button><button type="button" onClick={() => navigate("Profile")} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 pr-3 shadow-sm hover:border-emerald-200"><PropertyAdminProfileAvatar name={displayName} className="h-8 w-8" /><span className="hidden text-left sm:block"><span className="block text-xs font-bold">{displayName}</span><span className="block text-[10px] text-slate-500">Property Administrator</span></span><ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 sm:block" /></button></div></header>
-        <div className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6 lg:p-10">{error && <div className="flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800" role="alert">{error}<button type="button" onClick={() => window.location.reload()} className="rounded-lg bg-white px-3 py-2 font-bold shadow-sm">Retry</button></div>}{loading && <div className="rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-800" role="status">Loading live operations data...</div>}
-          <section className="relative overflow-hidden rounded-[28px] bg-[#063b27] px-5 py-7 text-white shadow-xl shadow-emerald-950/10 sm:px-8 sm:py-9"><div className="absolute right-0 top-0 h-full w-1/2 bg-[radial-gradient(circle_at_70%_30%,rgba(72,220,145,0.25),transparent_62%)]" /><div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between"><div className="max-w-2xl"><div className="mb-4 inline-flex items-center gap-2 rounded-full border border-emerald-200/20 bg-emerald-300/10 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-emerald-100"><Shield className="h-3.5 w-3.5" /> Live operations overview</div><h2 className="text-2xl font-black tracking-tight sm:text-3xl">Keep the store ready to move.</h2><p className="mt-2 max-w-xl text-sm leading-6 text-emerald-50/80">Authorize approved requests, coordinate storekeeper handoffs, and spot inventory risk before it delays fulfilment.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => navigate("Authorize Requests")} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-extrabold text-[#063b27] shadow-lg hover:bg-emerald-50"><ShieldAlert className="h-4 w-4" /> Review authorization <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">{pendingAuthorization}</span></button><button type="button" onClick={() => navigate("Inventory Overview")} className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-white/15"><Warehouse className="h-4 w-4" /> Inventory</button></div></div></section>
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5"><AdminMetric label="Approved requests" value={total} detail="Ready for property review" icon={ClipboardCheck} tone="blue" onClick={() => navigate("Approved Requests")} /><AdminMetric label="Authorized" value={authorized} detail="Cleared for store flow" icon={ShieldCheck} tone="emerald" onClick={() => navigate("Authorize Requests")} /><AdminMetric label="Assigned" value={assigned} detail="With storekeepers" icon={Users} tone="amber" onClick={() => navigate("Assign to Storekeeper")} /><AdminMetric label="Inventory items" value={totals.inventoryItems || 0} detail="Tracked in stock" icon={Package} tone="violet" onClick={() => navigate("Inventory Overview")} /><AdminMetric label="Low stock" value={totals.lowStock || 0} detail="Needs attention" icon={ShieldAlert} tone="rose" onClick={() => navigate("Inventory Overview")} /></section>
-          <section className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(280px,0.7fr)]"><AdminPanel title="Recent request activity" eyebrow="Live workflow" action="View approved" onAction={() => navigate("Approved Requests")}>{requests.length ? <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-xs"><thead><tr className="border-b border-slate-100 text-[10px] font-extrabold uppercase tracking-[0.12em] text-slate-400">{["Request", "Requester", "Department", "Materials", "Status", "Updated"].map((heading) => <th key={heading} className="px-3 py-3 first:pl-0">{heading}</th>)}</tr></thead><tbody>{requests.slice(0, 6).map((request) => <tr key={request._id || request.requestId} className="border-b border-slate-100 last:border-0 hover:bg-slate-50"><td className="px-3 py-4 pl-0 font-black text-slate-800">{request.requestId || request._id?.slice(-8) || "Request"}</td><td className="px-3 py-4 font-semibold text-slate-700">{request.requester?.name || "User"}</td><td className="px-3 py-4 text-slate-600">{request.department || "Unassigned"}</td><td className="px-3 py-4 text-slate-600">{request.items?.length || 0}</td><td className="px-3 py-4"><Status value={request.status === "approved_head" ? "Approved" : request.status === "authorized" ? "Authorized" : request.status === "assigned" ? "Assigned" : request.status || "Pending"} /></td><td className="whitespace-nowrap px-3 py-4 text-slate-500">{request.updatedAt ? new Date(request.updatedAt).toLocaleDateString() : "Recent"}</td></tr>)}</tbody></table></div> : <AdminEmpty icon={ClipboardCheck} title="No recent requests" message="Live approved requests will appear here when they enter the property workflow." action="Open authorization" onAction={() => navigate("Authorize Requests")} />}</AdminPanel><AdminPanel title="Workflow readiness" eyebrow="Live totals"><div className="space-y-4">{statusRows.map((row) => <div key={row.label}><div className="mb-1 flex justify-between text-xs"><span className="font-semibold text-slate-600">{row.label}</span><b>{row.value}</b></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${row.tone}`} style={{ width: `${Math.min(100, total ? (row.value / total) * 100 : 0)}%` }} /></div></div>)}<div className="mt-5 rounded-xl border border-amber-100 bg-amber-50 p-3 text-xs text-amber-800"><b className="block">Attention queue</b><span className="mt-1 block">{pendingAuthorization} request{pendingAuthorization === 1 ? "" : "s"} awaiting authorization and {totals.lowStock || 0} low-stock item{totals.lowStock === 1 ? "" : "s"}.</span></div></div></AdminPanel></section>
+    <div className="property-admin-home flex min-h-screen bg-[#f4f8f6] text-slate-900">
+      <aside className={`property-admin-sidebar hidden shrink-0 flex-col text-white transition-[width] duration-200 lg:flex ${sidebarCollapsed ? "w-20" : "w-64"}`}><PropertyAdminNav active="Dashboard" totals={totals} unreadCount={unreadCount} onNavigate={navigate} onLogout={onLogout} collapsed={sidebarCollapsed} /></aside>
+      {mobileOpen && <div className="fixed inset-0 z-50 bg-slate-950/40 lg:hidden" role="presentation" onClick={closeMobile}><aside className="property-admin-sidebar flex h-full min-h-0 w-72 flex-col p-4 text-white shadow-2xl" onClick={(event) => event.stopPropagation()}><div className="flex shrink-0 items-center justify-between border-b border-white/15 pb-4"><span className="text-sm font-black">Property Admin</span><button type="button" onClick={closeMobile} className="rounded-lg p-2 hover:bg-white/10" aria-label="Close navigation"><X className="h-5 w-5" /></button></div><PropertyAdminNav active="Dashboard" totals={totals} unreadCount={unreadCount} onNavigate={navigate} onLogout={onLogout} compact /></aside></div>}
+      <main className="min-w-0 flex-1">
+        <header className="sticky top-0 z-30 flex min-h-[76px] flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-blue-100/80 bg-white/90 px-4 py-3 backdrop-blur-xl sm:px-6 lg:px-8 xl:flex-nowrap">
+          <div className="flex min-w-0 items-center gap-3">
+            <button type="button" onClick={toggleSidebar} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100" aria-label={sidebarCollapsed ? "Expand navigation" : "Toggle navigation"} title={sidebarCollapsed ? "Expand navigation" : "Toggle navigation"}>
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <p className="hidden text-[10px] font-extrabold uppercase tracking-[0.18em] text-emerald-700 sm:block">Operations control center</p>
+              <h1 className="truncate text-lg font-black tracking-tight text-slate-950 sm:text-xl">Good morning, {displayName.split(" ")[0]}</h1>
+              <p className="truncate text-xs text-slate-500">Manage authorization, assignment, and stock readiness.</p>
+            </div>
+          </div>
+          <div className="order-3 w-full xl:order-none xl:min-w-[220px] xl:flex-1">
+            <PropertyAdminSearch onNavigate={navigate} requests={allRequests} />
+          </div>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <div className="hidden sm:block"><RequesterHeaderClock /></div>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={refreshing || loading || notificationsLoading}
+              aria-label={refreshing ? "Refreshing live dashboard data" : "Refresh live dashboard data"}
+              title="Refresh dashboard and notifications"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-emerald-700 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60 sm:h-12 sm:w-12"
+            >
+              <RefreshCw className={`h-4 w-4 sm:h-5 sm:w-5 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
+            <div className="relative" ref={notificationsRef}>
+              <button
+                type="button"
+                ref={notificationsTriggerRef}
+                onClick={() => setNotificationsOpen((current) => !current)}
+                aria-expanded={notificationsOpen}
+                aria-haspopup="dialog"
+                aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+                className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 sm:h-12 sm:w-12"
+              >
+                <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
+                {unreadCount > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[9px] font-black leading-none text-white">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+              </button>
+              {notificationsOpen && (
+                <section role="dialog" aria-label="Recent notifications" className="absolute right-0 top-full z-50 mt-3 w-[min(22rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-950/15">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                    <div>
+                      <h2 className="text-sm font-extrabold text-slate-900">Notifications</h2>
+                      <p className="mt-0.5 text-[10px] text-slate-500">{unreadCount} unread from your account</p>
+                    </div>
+                    {unreadCount > 0 && <button type="button" onClick={onMarkAllNotificationsRead} className="rounded-lg px-2 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50">Mark all read</button>}
+                  </div>
+                  {notificationsError && <div role="alert" className="m-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[10px] font-semibold text-rose-800">{notificationErrorMessage}<button type="button" onClick={onRefresh} className="ml-2 underline">Retry</button></div>}
+                  <div className="max-h-[min(24rem,60vh)] overflow-y-auto p-2">
+                    {notificationsLoading ? (
+                      <div className="space-y-2 p-2" role="status" aria-label="Loading notifications">
+                        {[0, 1, 2].map((row) => <div key={row} className="h-14 animate-pulse rounded-xl bg-slate-100" />)}
+                      </div>
+                    ) : notifications.length ? (
+                      notifications.slice(0, 5).map((notification) => (
+                        <article key={notification._id} className={`rounded-xl px-3 py-2.5 ${notification.read ? "hover:bg-slate-50" : "bg-emerald-50/70 hover:bg-emerald-50"}`}>
+                          <div className="flex items-start gap-2">
+                            {!notification.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-600" aria-label="Unread" />}
+                            <button type="button" onClick={() => navigate("Notifications")} className="min-w-0 flex-1 text-left">
+                              <span className="block truncate text-xs font-bold text-slate-800">{notification.title || "Notification"}</span>
+                              <span className="mt-0.5 line-clamp-2 block text-[10px] leading-4 text-slate-600">{notification.message || "Open notifications to view details."}</span>
+                              {notification.createdAt && <time dateTime={notification.createdAt} className="mt-1 block text-[9px] text-slate-400">{new Date(notification.createdAt).toLocaleString(notificationLocale)}</time>}
+                            </button>
+                            {!notification.read && <button type="button" onClick={() => onMarkNotificationRead(notification._id)} aria-label={`Mark ${notification.title || "notification"} as read`} title="Mark as read" className="rounded-lg p-1.5 text-emerald-700 hover:bg-white"><Check className="h-3.5 w-3.5" /></button>}
+                          </div>
+                        </article>
+                      ))
+                    ) : notificationsError ? null : (
+                      <div className="px-4 py-8 text-center">
+                        <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-700"><Bell className="h-4 w-4" /></span>
+                        <p className="mt-2 text-xs font-bold text-slate-700">You’re all caught up</p>
+                        <p className="mt-1 text-[10px] text-slate-500">New account notifications will appear here.</p>
+                      </div>
+                    )}
+                  </div>
+                  <div className="border-t border-slate-100 p-2">
+                    <button type="button" onClick={() => navigate("Notifications")} className="w-full rounded-lg px-3 py-2 text-center text-xs font-bold text-emerald-700 hover:bg-emerald-50">View all notifications</button>
+                  </div>
+                </section>
+              )}
+            </div>
+            <PropertyAdminAccountMenu displayName={displayName} profilePhoto={profilePhoto} unreadCount={unreadCount} activeView="Dashboard" onNavigate={navigate} onLogout={onLogout} />
+          </div>
+        </header>
+        <div className="w-full max-w-none space-y-6 p-4 sm:p-6 lg:p-10">{error && <div className="flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800" role="alert">{error}<button type="button" onClick={onRefresh} className="rounded-lg bg-white px-3 py-2 font-bold shadow-sm">Retry</button></div>}{loading && <div className="rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-800" role="status">Loading live operations data...</div>}
+          <section className="relative overflow-hidden rounded-[28px] bg-[#062f6f] px-5 py-7 text-white shadow-xl shadow-blue-950/15 sm:px-8 sm:py-9">
+            <img src={propertyCampusImage} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover object-[center_45%] opacity-45" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#06275e] via-[#063b83]/90 to-[#0d6bc0]/45" />
+            <div className="absolute right-0 top-0 h-full w-1/2 bg-[radial-gradient(circle_at_70%_30%,rgba(96,165,250,0.35),transparent_62%)]" />
+            <div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+              <div className="max-w-2xl">
+                <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-blue-100/20 bg-blue-200/10 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-blue-100"><Shield className="h-3.5 w-3.5" /> Live operations overview</div>
+                <h2 className="text-2xl font-black tracking-tight sm:text-3xl">Keep the store ready to move.</h2>
+                <p className="mt-2 max-w-xl text-sm leading-6 text-blue-50/85">Authorize approved requests, coordinate storekeeper handoffs, and spot inventory risk before it delays fulfilment.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => navigate("Authorize Requests")} className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-extrabold text-slate-950 shadow-lg transition hover:bg-amber-300"><ShieldAlert className="h-4 w-4" /> Review authorization <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-900">{pendingAuthorization}</span></button>
+                <button type="button" onClick={() => navigate("Inventory Overview")} className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-white/20"><Warehouse className="h-4 w-4" /> Inventory</button>
+              </div>
+            </div>
+          </section>
+          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+            <AdminMetric label="Approved requests" value={metricsUnavailable ? "—" : total} detail="Head-approved requests across the workflow" icon={ClipboardCheck} tone="blue" onClick={() => navigate("Approved Requests")} />
+            <AdminMetric label="Authorized" value={metricsUnavailable ? "—" : authorized} detail="Cleared for store processing" icon={ShieldCheck} tone="emerald" onClick={() => navigate("Authorize Requests")} />
+            <AdminMetric label="Assigned" value={metricsUnavailable ? "—" : assigned} detail="Assigned to storekeepers" icon={Users} tone="amber" onClick={() => navigate("Assign to Storekeeper")} />
+            <AdminMetric label="Inventory items" value={metricsUnavailable ? "—" : totals.inventoryItems} detail="Tracked stock records" icon={Package} tone="violet" onClick={() => navigate("Inventory Overview")} />
+            <AdminMetric label="Low stock" value={metricsUnavailable ? "—" : totals.lowStock} detail="At or below reorder level" icon={ShieldAlert} tone="rose" onClick={() => navigate("Inventory Overview")} />
+          </section>
+          <section className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(280px,0.7fr)]">
+            <AdminPanel title="Recent request activity" eyebrow="Live workflow" action="View approved" onAction={() => navigate("Approved Requests")}>
+              {requests.length ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-left text-sm">
+                    <thead><tr className="border-b border-slate-100 text-xs font-extrabold uppercase tracking-[0.12em] text-slate-400">{["Request", "Requester", "Department", "Materials", "Status", "Updated"].map((heading) => <th key={heading} className="px-3 py-3 first:pl-0">{heading}</th>)}</tr></thead>
+                    <tbody>{requests.slice(0, 6).map((request) => (
+                      <tr key={request._id || request.requestId} className="border-b border-slate-100 last:border-0 hover:bg-slate-50">
+                        <td className="px-3 py-4 pl-0 font-black text-slate-800">{request.requestId || request._id?.slice(-8) || "Request"}</td>
+                        <td className="px-3 py-4 font-semibold text-slate-700">{request.requester?.name || request.requester?.email || "Unknown requester"}</td>
+                        <td className="px-3 py-4 text-slate-600">{request.department || "Not recorded"}</td>
+                        <td className="px-3 py-4 text-slate-600">{request.items?.length ?? 0}</td>
+                        <td className="px-3 py-4"><Status value={formatRequestStatus(request.status)} /></td>
+                        <td className="whitespace-nowrap px-3 py-4 text-slate-500">{request.updatedAt || request.requestDate ? new Date(request.updatedAt || request.requestDate).toLocaleDateString() : "—"}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              ) : recentRequestEmpty}
+            </AdminPanel>
+            <AdminPanel title="Workflow readiness" eyebrow="Live totals">
+              <div className="grid gap-5 sm:grid-cols-[132px_minmax(0,1fr)] sm:items-center">
+                <div
+                  className="relative mx-auto flex h-32 w-32 items-center justify-center rounded-full"
+                  style={{
+                    background: metricsUnavailable
+                      ? "#e2e8f0"
+                      : `conic-gradient(#2563eb 0 ${authorizationPercent}%, #dbeafe ${authorizationPercent}% 100%)`,
+                  }}
+                  role="img"
+                  aria-label={metricsUnavailable ? "Authorization chart unavailable" : `${authorizationPercent}% of approved requests are authorized`}
+                >
+                  <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full bg-white shadow-inner">
+                    <strong className="text-2xl font-black text-slate-900">{metricsUnavailable ? "—" : `${authorizationPercent}%`}</strong>
+                    <span className="text-[10px] font-semibold text-slate-500">Authorized</span>
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  {statusRows.map((row) => (
+                    <div key={row.label} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="flex items-center gap-2 font-semibold text-slate-600"><i className={`h-2.5 w-2.5 rounded-full ${row.tone}`} aria-hidden="true" />{row.label}</span>
+                      <b className="text-slate-900">{row.value ?? "—"}</b>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3 text-xs">
+                    <span className="font-semibold text-slate-600">Awaiting authorization</span>
+                    <b className="text-amber-700">{metricsUnavailable ? "—" : pendingAuthorization}</b>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="font-semibold text-slate-600">Low stock</span>
+                    <b className="text-rose-700">{metricsUnavailable ? "—" : totals.lowStock ?? 0}</b>
+                  </div>
+                </div>
+              </div>
+            </AdminPanel>
+          </section>
           <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(260px,0.7fr)]"><AdminPanel title="Operational signals" eyebrow="Prioritize the next action"><div className="grid gap-3 sm:grid-cols-3"><QuickAdmin icon={ShieldAlert} label="Authorize requests" detail={`${pendingAuthorization} awaiting review`} tone="emerald" onClick={() => navigate("Authorize Requests")} /><QuickAdmin icon={Users} label="Assign storekeepers" detail={`${assigned} active assignments`} tone="blue" onClick={() => navigate("Assign to Storekeeper")} /><QuickAdmin icon={Warehouse} label="Check inventory" detail={`${totals.lowStock || 0} low-stock items`} tone="amber" onClick={() => navigate("Inventory Overview")} /></div></AdminPanel><AdminPanel title="Quick actions" eyebrow="Common tasks"><div className="space-y-2"><QuickAdmin icon={FileSpreadsheet} label="Open reports" onClick={() => navigate("Reports")} tone="slate" /><QuickAdmin icon={Settings} label="Manage settings" onClick={() => navigate("Settings")} tone="slate" /><QuickAdmin icon={Bell} label="View notifications" detail={`${unreadCount} unread`} onClick={() => navigate("Notifications")} tone="slate" /></div></AdminPanel></section>
           {allRequests.length > pageSize && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm"><span className="text-slate-500">Showing <b className="text-slate-800">{(currentPage - 1) * pageSize + 1}-{Math.min(currentPage * pageSize, allRequests.length)}</b> of <b className="text-slate-800">{allRequests.length}</b> live requests</span><div className="flex items-center gap-2"><button type="button" onClick={() => setRequestPage((page) => Math.max(1, page - 1))} disabled={currentPage === 1} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Previous request page"><ChevronDown className="h-3.5 w-3.5 rotate-90" />Previous</button><span className="min-w-16 text-center text-[11px] font-extrabold text-slate-700">Page {currentPage} of {pageCount}</span><button type="button" onClick={() => setRequestPage((page) => Math.min(pageCount, page + 1))} disabled={currentPage === pageCount} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Next request page">Next<ChevronDown className="h-3.5 w-3.5 -rotate-90" /></button></div></div>}
-          <PropertyAdminSmartPanel pendingRequests={authorized} lowStockItems={totals.lowStock || 0} onNavigate={onNavigate} />
+          {!metricsUnavailable && <PropertyAdminSmartPanel pendingRequests={pendingAuthorization} lowStockItems={totals.lowStock} onNavigate={onNavigate} />}
         </div></main>
     </div>
   );
 }
 
-function PropertyAdminNav({ active, totals, unreadCount, onNavigate, onLogout, compact = false }) {
-  return <><div className="flex items-center gap-3 border-b border-white/15 px-3 py-4"><div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1"><img src={bduLogo} alt="BDU Logo" className="h-full w-full object-contain" /></div><div><p className="text-[11px] font-black tracking-[0.12em]">BDU Smart Store</p><p className="text-[10px] text-emerald-100">Property operations</p></div></div><nav className={`${compact ? "py-5" : "flex-1 py-5"} space-y-1 overflow-y-auto`} aria-label="Property Admin navigation">{navItems.map(([label, Icon]) => <button key={label} type="button" onClick={() => onNavigate(label)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[11px] font-semibold ${active === label ? "bg-[#2563eb] text-white shadow-sm" : "text-emerald-50 hover:bg-white/10"}`}><Icon className="h-4 w-4 shrink-0" />{label}{label === "Approved Requests" && totals.approved > 0 && <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-[10px] text-slate-950">{totals.approved}</span>}{label === "Notifications" && unreadCount > 0 && <span className="ml-auto rounded-full bg-rose-400 px-2 py-0.5 text-[10px]">{unreadCount}</span>}</button>)}</nav><button type="button" onClick={() => onNavigate("Settings")} className="mx-3 flex items-center gap-3 border-t border-white/15 px-2 py-4 text-[11px] font-semibold"><Settings className="h-4 w-4" />Settings</button><button type="button" onClick={onLogout} className="mx-3 mb-5 flex items-center gap-3 px-2 pt-2 text-[11px] font-semibold hover:text-emerald-200"><LogOut className="h-4 w-4" />Logout</button></>;
+function PropertyAdminNav({ active, totals, onNavigate, compact = false, collapsed = false }) {
+  return (
+    <>
+      <div className={`flex items-center gap-3 border-b border-white/15 px-3 py-4 ${collapsed && !compact ? "justify-center px-2" : ""}`}>
+        <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
+          <img src={bduLogo} alt="BDU Logo" className="h-full w-full object-contain" />
+        </div>
+        {!collapsed && <div>
+          <p className="text-[11px] font-black tracking-[0.12em]">BDU Smart Store</p>
+          <p className="text-[10px] text-emerald-100">Property operations</p>
+        </div>}
+      </div>
+      <nav className={`${compact ? "py-4" : "py-5"} min-h-0 flex-1 space-y-1 overflow-y-auto ${collapsed && !compact ? "px-2" : ""}`} aria-label="Property Admin navigation">
+        {navItems.map(([label, Icon]) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => onNavigate(label)}
+            aria-label={label}
+            title={collapsed && !compact ? label : undefined}
+            className={`flex w-full items-center rounded-xl py-3 text-left text-[11px] font-semibold ${collapsed && !compact ? "justify-center px-2" : "gap-3 px-3"} ${active === label ? "bg-[#2563eb] text-white shadow-sm" : "text-emerald-50 hover:bg-white/10"}`}
+          >
+            <Icon className="h-4 w-4 shrink-0" />
+            {(!collapsed || compact) && label}
+            {(!collapsed || compact) && label === "Approved Requests" && totals.approved > 0 && <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-[10px] text-slate-950">{totals.approved}</span>}
+          </button>
+        ))}
+      </nav>
+    </>
+  );
 }
 
 function AdminMetric({ label, value, detail, icon: Icon, tone, onClick }) {
   const tones = { blue: "bg-blue-50 text-blue-700 ring-blue-100", emerald: "bg-emerald-50 text-emerald-700 ring-emerald-100", amber: "bg-amber-50 text-amber-700 ring-amber-100", violet: "bg-violet-50 text-violet-700 ring-violet-100", rose: "bg-rose-50 text-rose-700 ring-rose-100" };
-  return <button type="button" onClick={onClick} className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-slate-500">{label}</p><p className="mt-3 text-3xl font-black tracking-tight">{value}</p><p className="mt-1 text-[11px] text-slate-500">{detail}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-xl ring-1 ${tones[tone]}`}><Icon className="h-5 w-5" /></span></div><span className="mt-4 block text-[10px] font-extrabold text-slate-400 group-hover:text-emerald-700">Open details <ChevronDown className="ml-1 inline h-3 w-3 rotate-[-90deg]" /></span></button>;
+  return <button type="button" onClick={onClick} className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-slate-500">{label}</p><p className="mt-3 text-3xl font-black tracking-tight">{value}</p><p className="mt-1 text-xs text-slate-500">{detail}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-xl ring-1 ${tones[tone]}`}><Icon className="h-5 w-5" /></span></div><span className="mt-4 block text-xs font-extrabold text-slate-400 group-hover:text-emerald-700">Open details <ChevronDown className="ml-1 inline h-3 w-3 rotate-[-90deg]" /></span></button>;
 }
 
-function AdminPanel({ title, eyebrow, action, onAction, children }) { return <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-emerald-700">{eyebrow}</p><h2 className="mt-1 text-base font-black tracking-tight">{title}</h2></div>{action && <button type="button" onClick={onAction} className="shrink-0 text-[11px] font-extrabold text-emerald-700">{action} <ChevronDown className="ml-1 inline h-3.5 w-3.5 rotate-[-90deg]" /></button>}</div>{children}</section>; }
+function AdminPanel({ title, eyebrow, action, onAction, children }) { return <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="mb-4 flex items-start justify-between gap-3"><div><p className="text-xs font-extrabold uppercase tracking-[0.14em] text-emerald-700">{eyebrow}</p><h2 className="mt-1 text-base font-black tracking-tight">{title}</h2></div>{action && <button type="button" onClick={onAction} className="shrink-0 text-xs font-extrabold text-emerald-700">{action} <ChevronDown className="ml-1 inline h-3.5 w-3.5 rotate-[-90deg]" /></button>}</div>{children}</section>; }
 function AdminEmpty({ icon: Icon, title, message, action, onAction }) { return <div className="flex min-h-40 flex-col items-center justify-center text-center"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Icon className="h-5 w-5" /></span><p className="mt-3 text-sm font-black">{title}</p><p className="mt-1 max-w-sm text-xs text-slate-500">{message}</p>{action && <button type="button" onClick={onAction} className="mt-4 rounded-lg bg-emerald-700 px-3 py-2 text-[11px] font-bold text-white">{action}</button>}</div>; }
-function QuickAdmin({ icon: Icon, label, detail, tone, onClick }) { const tones = { emerald: "border-emerald-100 bg-emerald-50 text-emerald-800", blue: "border-blue-100 bg-blue-50 text-blue-800", amber: "border-amber-100 bg-amber-50 text-amber-800", slate: "border-slate-200 bg-slate-50 text-slate-700" }; return <button type="button" onClick={onClick} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition hover:-translate-y-0.5 ${tones[tone]}`}><Icon className="h-4 w-4 shrink-0" /><span className="min-w-0"><b className="block truncate text-xs">{label}</b>{detail && <span className="mt-1 block truncate text-[10px] opacity-75">{detail}</span>}</span></button>; }
+function QuickAdmin({ icon: Icon, label, detail, tone, onClick }) { const tones = { emerald: "border-emerald-100 bg-emerald-50 text-emerald-800", blue: "border-blue-100 bg-blue-50 text-blue-800", amber: "border-amber-100 bg-amber-50 text-amber-800", slate: "border-slate-200 bg-slate-50 text-slate-700" }; return <button type="button" onClick={onClick} className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${tones[tone]}`}><Icon className="h-4 w-4 shrink-0" /><span className="min-w-0"><b className="block truncate text-xs">{label}</b>{detail && <span className="mt-1 block truncate text-xs opacity-75">{detail}</span>}</span></button>; }
 
 export default function PropertyAdminDashboard() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [activeNav, setActiveNavState] = useState("Dashboard");
+  const [sectionRefreshVersion, setSectionRefreshVersion] = useState(0);
   const setActiveNav = (nextNav) => {
+    if (nextNav === "Smart Chat") {
+      openSmartChatWorkspace();
+      return;
+    }
     setActiveNavState(nextNav);
+    window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   };
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [dashboard, setDashboard] = useState(null);
   const [dashboardError, setDashboardError] = useState("");
   const [dashboardLoading, setDashboardLoading] = useState(true);
-  const { unreadCount } = useNotifications();
-  const displayName = user?.name || "Eyob Teshome";
+  const [refreshing, setRefreshing] = useState(false);
+  const dashboardRequestId = useRef(0);
+  const {
+    notifications,
+    unreadCount,
+    loading: notificationsLoading,
+    error: notificationsError,
+    refresh: refreshNotifications,
+    markRead: markNotificationRead,
+    markAllRead: markAllNotificationsRead,
+  } = useNotifications({ limit: 5 });
+  const displayName = user?.name || "Property Administrator";
+  useEffect(() => {
+    const refreshCurrentSection = () => setSectionRefreshVersion((version) => version + 1);
+    window.addEventListener("property-admin:refresh-section", refreshCurrentSection);
+    return () => window.removeEventListener("property-admin:refresh-section", refreshCurrentSection);
+  }, []);
   useEffect(() => {
     let active = true;
-    dashboardService.propertyAdmin().then(({ data }) => { if (active) setDashboard(data.data); }).catch((error) => { if (active) setDashboardError(error.response?.data?.message || "Unable to load live dashboard data."); }).finally(() => { if (active) setDashboardLoading(false); });
+    const requestId = ++dashboardRequestId.current;
+    dashboardService.propertyAdmin()
+      .then(({ data }) => {
+        if (active && requestId === dashboardRequestId.current) {
+          setDashboard(data.data);
+          setDashboardError("");
+        }
+      })
+      .catch((error) => {
+        if (active && requestId === dashboardRequestId.current) {
+          setDashboardError(error.response?.data?.message || "Unable to load live dashboard data.");
+        }
+      })
+      .finally(() => {
+        if (active && requestId === dashboardRequestId.current) setDashboardLoading(false);
+      });
     return () => { active = false; };
   }, []);
+  const refreshDashboard = async () => {
+    const requestId = ++dashboardRequestId.current;
+    setRefreshing(true);
+    setDashboardError("");
+    try {
+      const [dashboardResult] = await Promise.allSettled([
+        dashboardService.propertyAdmin(),
+        refreshNotifications(),
+      ]);
+      if (requestId !== dashboardRequestId.current) return;
+      if (dashboardResult.status === "fulfilled") {
+        setDashboard(dashboardResult.value.data.data);
+      } else {
+        setDashboardError(dashboardResult.reason.response?.data?.message || "Unable to refresh live dashboard data.");
+      }
+    } finally {
+      if (requestId === dashboardRequestId.current) setRefreshing(false);
+      setDashboardLoading(false);
+    }
+  };
+  const handleMarkNotificationRead = async (id) => {
+    try {
+      await markNotificationRead(id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const handleMarkAllNotificationsRead = async () => {
+    try {
+      await markAllNotificationsRead();
+    } catch {
+      // The notification hook exposes the failure to the dropdown.
+    }
+  };
   const propertyTotals = dashboard?.totals || {};
+  const pendingPropertyRequests = Math.max((propertyTotals.approved || 0) - (propertyTotals.authorized || 0), 0);
   const handleLogout = () => {
     logout();
     navigate("/login");
@@ -5030,106 +5574,131 @@ export default function PropertyAdminDashboard() {
   if (activeNav === "Profile")
     return (
       <PropertyAdminProfileShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
-        pendingCount={propertyTotals.authorized ?? 0}
-        notificationCount={unreadCount}
+        pendingCount={propertyTotals.approved ?? 0}
       />
     );
   if (activeNav === "Settings")
     return (
       <PropertyAdminSettingsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Authorize Requests")
     return (
       <PropertyAdminAuthorizeShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Approved Requests")
     return (
       <PropertyAdminApprovedShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Assign to Storekeeper")
     return (
       <PropertyAdminAssignShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Inventory Overview")
     return (
       <PropertyAdminInventoryShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Locations")
     return (
       <PropertyAdminLocationsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Items Management")
     return (
       <PropertyAdminItemsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Categories")
     return (
       <PropertyAdminCategoriesShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Audit Logs")
     return (
       <PropertyAdminAuditShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Notifications")
     return (
       <PropertyAdminNotificationsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Reports")
     return (
       <PropertyAdminReportsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
       />
     );
   if (activeNav === "Stock Edit Approvals")
     return (
       <PropertyAdminReportsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
         section="Stock Edit Approvals"
       >
@@ -5139,29 +5708,52 @@ export default function PropertyAdminDashboard() {
   if (activeNav === "Loss Reports")
     return (
       <PropertyAdminReportsShell
+        key={sectionRefreshVersion}
         displayName={displayName}
         onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
         onLogout={handleLogout}
         section="Loss Reports"
       >
         <MaterialLossReportsPage embedded />
       </PropertyAdminReportsShell>
     );
+  if (activeNav === "Request Tracking")
+    return (
+      <PropertyAdminReportsShell
+        key={sectionRefreshVersion}
+        displayName={displayName}
+        onNavigate={setActiveNav}
+        recentRequests={dashboard?.recentRequests || []}
+        onLogout={handleLogout}
+        section="Request Tracking"
+      >
+        <MaterialRequestTracking />
+      </PropertyAdminReportsShell>
+    );
   if (activeNav === "Dashboard")
     return (
       <PropertyAdminHome
         displayName={displayName}
+        profilePhoto={user?.profilePhoto || ""}
         totals={propertyTotals}
         recentRequests={dashboard?.recentRequests}
+        notifications={notifications}
+        notificationsLoading={notificationsLoading}
+        notificationsError={notificationsError}
         loading={dashboardLoading}
+        refreshing={refreshing}
         error={dashboardError}
         unreadCount={unreadCount}
+        onRefresh={refreshDashboard}
+        onMarkNotificationRead={handleMarkNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
         onNavigate={setActiveNav}
         onLogout={handleLogout}
       />
     );
   return (
-    <div className="flex min-h-screen bg-[#fbfdfc] text-slate-800">
+    <div className="property-admin-shell flex min-h-screen bg-[#fbfdfc] text-slate-800">
       <aside className="hidden w-48 shrink-0 flex-col bg-[#004d25] text-white lg:flex">
         <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
@@ -5188,25 +5780,17 @@ export default function PropertyAdminDashboard() {
               {label}
               {label === "Approved Requests" && (
                 <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px]">
-                  6
+                  {pendingPropertyRequests}
                 </span>
               )}
               {label === "Notifications" && (
                 <span className="ml-auto rounded-full bg-[#2f9e52] px-2 py-0.5 text-[10px]">
-                  2
+                  {unreadCount}
                 </span>
               )}
             </button>
           ))}
         </nav>
-        <button
-          type="button"
-          onClick={() => setActiveNav("Settings")}
-          className="mx-3 mb-1 flex items-center gap-3 px-2 py-3 text-[11px] font-semibold text-white"
-        >
-          <Settings className="h-4 w-4" />
-          Settings
-        </button>
         <button
           type="button"
           onClick={handleLogout}

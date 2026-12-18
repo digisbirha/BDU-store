@@ -4,6 +4,7 @@ export {
   NATURAL_SCIENCE_DEPARTMENTS,
   STAFF_DEPARTMENTS,
   SOCIAL_SCIENCE_DEPARTMENTS,
+  normalizeDepartment,
 } from '../../../shared/departments.js';
 
 export const ROLES = {
@@ -42,6 +43,26 @@ export const REQUEST_STATUS = {
   COMPLETED: 'completed',
   CANCELLED: 'cancelled',
 };
+
+export const isHeadApprovedRequest = (request) => Boolean(request?.headApprovedBy)
+  || request?.approvalTrail?.some((entry) => entry.role === ROLES.HEAD && entry.action === 'approve')
+  || [
+    REQUEST_STATUS.HEAD_APPROVED,
+    REQUEST_STATUS.PENDING_PROPERTY_AUTHORIZATION,
+    REQUEST_STATUS.AUTHORIZED,
+    REQUEST_STATUS.ASSIGNED,
+    REQUEST_STATUS.READY,
+    REQUEST_STATUS.PARTIALLY_ISSUED,
+    REQUEST_STATUS.ISSUED,
+    REQUEST_STATUS.TRANSACTION_RECORDED,
+    REQUEST_STATUS.COMPLETED,
+    'Pending Property Admin Authorization',
+    'Pending Clerk Printing',
+    'Pending Storekeeper Processing',
+    'Partially Issued',
+    'Fully Issued',
+    'Completed',
+  ].includes(request?.status);
 
 export const REQUEST_STATUS_LABELS = Object.freeze({
   draft: 'Draft',

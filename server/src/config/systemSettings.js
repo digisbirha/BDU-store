@@ -25,6 +25,7 @@ export const SYSTEM_SETTING_DEFAULTS = Object.freeze({
     email: false,
     sms: false,
     unreadCount: 'Yes',
+    phone: '',
   },
   security: {
     passwordMinLength: 8,

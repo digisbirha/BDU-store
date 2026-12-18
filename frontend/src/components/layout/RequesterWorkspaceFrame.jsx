@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -52,9 +52,6 @@ export default function RequesterWorkspaceFrame({ children }) {
   const { user, logout } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profilePhoto, setProfilePhoto] = useState(
-    () => localStorage.getItem('bdu-profile-photo') || '',
-  );
 
   const currentTitle = pageTitles[location.pathname] || 'Workspace';
 
@@ -68,15 +65,6 @@ export default function RequesterWorkspaceFrame({ children }) {
     if (location.pathname === '/notifications') return 'Notifications';
     return 'Dashboard';
   }, [location.pathname]);
-
-  useEffect(() => {
-    const syncProfilePhoto = () => {
-      setProfilePhoto(localStorage.getItem('bdu-profile-photo') || '');
-    };
-
-    window.addEventListener('storage', syncProfilePhoto);
-    return () => window.removeEventListener('storage', syncProfilePhoto);
-  }, []);
 
   const selectNav = (label) => {
     setMobileNavOpen(false);
@@ -256,8 +244,8 @@ export default function RequesterWorkspaceFrame({ children }) {
                     aria-label="Open profile menu"
                   >
                     <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-emerald-200 bg-emerald-50">
-                      {profilePhoto ? (
-                        <img src={profilePhoto} alt="User profile" className="h-full w-full object-cover" />
+                      {user?.profilePhoto ? (
+                        <img src={user.profilePhoto} alt="User profile" className="h-full w-full object-cover" />
                       ) : (
                         <CircleUserRound className="h-6 w-6 text-emerald-700" />
                       )}
@@ -272,8 +260,8 @@ export default function RequesterWorkspaceFrame({ children }) {
                     <div className="absolute right-0 top-14 z-30 w-56 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
                       <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
                         <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-emerald-200 bg-emerald-50">
-                          {profilePhoto ? (
-                            <img src={profilePhoto} alt="User profile" className="h-full w-full object-cover" />
+                          {user?.profilePhoto ? (
+                            <img src={user.profilePhoto} alt="User profile" className="h-full w-full object-cover" />
                           ) : (
                             <CircleUserRound className="h-6 w-6 text-emerald-700" />
                           )}

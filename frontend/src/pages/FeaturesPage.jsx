@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom';
 import SharedHeader from '../components/SharedHeader';
+import AnimatedCounter from '../components/AnimatedCounter';
 import NewsletterSignup from '../components/NewsletterSignup';
 import { useEffect, useState } from 'react';
+import { Activity, ArrowRight, Building2, CheckCircle2, ClipboardCheck, ClipboardList, Package, PackageCheck, Settings, ShieldCheck, UserRound } from 'lucide-react';
 import api from '../services/api';
 import bduLogo from '../assets/logo.png';
 
@@ -28,11 +30,24 @@ const FeaturesPage = () => {
       : systemStatus === 'degraded'
         ? 'Database degraded'
         : 'API unavailable';
+    const statusTone = {
+      checking: 'border-sky-200 bg-sky-50 text-sky-800',
+      connected: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+      degraded: 'border-amber-200 bg-amber-50 text-amber-800',
+      offline: 'border-red-200 bg-red-50 text-red-700',
+    }[systemStatus];
+    const statusIndicator = {
+      checking: 'bg-sky-500',
+      connected: 'bg-emerald-500',
+      degraded: 'bg-amber-500',
+      offline: 'bg-red-500',
+    }[systemStatus];
 
   const featureGroups = [
     {
       title: 'Request orchestration',
-      accent: 'from-blue-50 to-blue-100',
+        icon: ClipboardList,
+        iconTone: 'bg-blue-50 text-blue-700',
       items: [
         'Material request creation with quantity, purpose, and delivery details',
         'Live status updates and approval traceability',
@@ -41,7 +56,8 @@ const FeaturesPage = () => {
     },
     {
       title: 'Approval intelligence',
-      accent: 'from-emerald-50 to-emerald-100',
+      icon: ShieldCheck,
+      iconTone: 'bg-emerald-50 text-emerald-700',
       items: [
         'Controlled review by Head and Property Administrator roles',
         'Authorized assignment to the right storekeeper or clerk',
@@ -50,7 +66,8 @@ const FeaturesPage = () => {
     },
     {
       title: 'Inventory visibility',
-      accent: 'from-amber-50 to-amber-100',
+      icon: Package,
+      iconTone: 'bg-amber-50 text-amber-700',
       items: [
         'Low-stock monitoring and operational alerts',
         'Issue, return, and adjustment tracking in one workspace',
@@ -60,72 +77,78 @@ const FeaturesPage = () => {
   ];
 
   const roleCards = [
-    { label: 'Requester', icon: '📝', text: 'Create requests and track approvals in real time.' },
-    { label: 'Storekeeper', icon: '📦', text: 'Monitor stock availability and issue approved items.' },
-    { label: 'Clerk', icon: '📋', text: 'Record transactions and document workflow records.' },
-    { label: 'Head', icon: '👤', text: 'Review requests and approve or reject with visibility.' },
-    { label: 'Property Admin', icon: '🏢', text: 'Authorize stock and assign fulfillment responsibilities.' },
-    { label: 'Admin', icon: '⚙️', text: 'Manage users, roles, settings, and operational control.' },
+    { label: 'Requester', icon: ClipboardList, text: 'Create requests and track approvals in real time.' },
+    { label: 'Storekeeper', icon: PackageCheck, text: 'Monitor stock availability and issue approved items.' },
+    { label: 'Clerk', icon: ClipboardCheck, text: 'Record transactions and document workflow records.' },
+    { label: 'Head', icon: UserRound, text: 'Review requests and approve or reject with visibility.' },
+    { label: 'Property Admin', icon: Building2, text: 'Authorize stock and assign fulfillment responsibilities.' },
+    { label: 'Admin', icon: Settings, text: 'Manage users, roles, settings, and operational control.' },
   ];
 
   return (
     <div className="public-page min-h-screen bg-white text-slate-900">
       <SharedHeader />
 
-      <section id="features" className="bg-white py-20">
+      <section id="features" className="border-b border-slate-200 bg-[#f3f7fb] py-14 sm:py-20 lg:py-24">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid items-center gap-10 lg:grid-cols-[1fr_0.9fr]">
             <div>
-              <p className="mb-4 text-xs font-bold uppercase tracking-[0.2em] text-[#0b4f8a]">Smart operations suite</p>
-              <h1 className="text-4xl font-black text-slate-900 md:text-5xl lg:text-6xl">
-                A professional system built for <span className="text-[#0b4f8a]">modern university operations</span>
+              <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-blue-200 bg-white px-3 py-1.5 text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a] shadow-sm">
+                <Activity size={14} aria-hidden="true" /> Features and capabilities
+              </p>
+              <h1 className="max-w-2xl text-4xl font-black leading-[1.06] text-[#082c4d] sm:text-5xl lg:text-6xl">
+                Every store request, <span className="text-[#0b4f8a]">clear from start to finish.</span>
               </h1>
-              <p className="mt-5 max-w-xl text-lg leading-8 text-slate-600">
+              <p className="mt-5 max-w-xl text-base leading-7 text-slate-600 sm:text-lg sm:leading-8">
                 From request intake to approval, issuance, and reporting, the platform delivers a cleaner and more accountable workflow for all campus stakeholders.
               </p>
 
               <div className="mt-8 flex flex-wrap gap-3">
-                <Link to="/login" className="inline-flex items-center justify-center rounded-full bg-[#003366] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-[#003366]/20 transition hover:bg-[#0b4f8a]">Open workspace</Link>
-                <Link to="/contact" className="inline-flex items-center justify-center rounded-full border border-[#d4af37]/60 bg-[#fffaf0] px-6 py-3 text-sm font-semibold text-[#003366] transition hover:border-[#d4af37] hover:bg-[#f8f1d8]">Talk to the team</Link>
+                <Link to="/login" className="inline-flex items-center justify-center rounded-lg bg-[#003366] px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-950/15 transition hover:bg-[#0b4f8a]">Open workspace <ArrowRight className="ml-2 h-4 w-4" /></Link>
+                <Link to="/contact" className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-[#082c4d] transition hover:border-blue-300 hover:bg-blue-50">Talk to the team</Link>
               </div>
 
-              <div className="mt-8 grid gap-3 sm:grid-cols-3">
+              <div className="mt-8 grid max-w-2xl divide-y divide-slate-200 border-y border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                 {[
-                  { value: '6', label: 'Role-based access groups' },
-                  { value: '24/7', label: 'Operational visibility' },
-                  { value: '100%', label: 'Traceable workflow steps' },
+                  { value: 6, suffix: '', label: 'Role-based access groups' },
+                  { value: 24, suffix: '/7', label: 'Operational visibility' },
+                  { value: 100, suffix: '%', label: 'Traceable workflow steps' },
                 ].map((stat) => (
-                  <div key={stat.label} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="text-2xl font-black text-[#0b4f8a]">{stat.value}</div>
-                    <div className="mt-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">{stat.label}</div>
+                  <div key={stat.label} className="py-3 first:pl-0 sm:px-4 sm:py-3">
+                    <div className="text-2xl font-black text-[#0b4f8a]">
+                      <AnimatedCounter value={stat.value} suffix={stat.suffix} />
+                    </div>
+                    <div className="mt-1 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-500">{stat.label}</div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="rounded-[30px] border border-[#dfeaf7] bg-gradient-to-br from-[#f5faff] via-white to-[#eef7ff] p-6 shadow-[0_28px_80px_rgba(15,41,65,0.10)]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xl shadow-blue-950/10 sm:p-6">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#0b4f8a]">Workflow control</p>
                   <h2 className="mt-2 text-2xl font-black text-slate-900">Smart system overview</h2>
                 </div>
-                <span className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-[10px] font-bold ${systemStatus === 'connected' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-100 text-slate-600'}`}>
-                  <span className={`h-2 w-2 rounded-full ${systemStatus === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                <span className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-[10px] font-bold ${statusTone}`}>
+                  <span className={`h-2 w-2 rounded-full ${statusIndicator}`} />
                   {statusLabel}
                 </span>
               </div>
 
-              <div className="mt-6 grid gap-3 md:grid-cols-2">
+              <div className="mt-5 divide-y divide-slate-200 border-t border-slate-200">
                 {[
                   ['Request intake', 'Create and validate clear requests'],
                   ['Approval check', 'Review decisions with accountability'],
                   ['Authorization', 'Assign and release approved items'],
                   ['Reporting', 'Track the complete operational record'],
                 ].map(([title, desc], index) => (
-                  <div key={title} className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-full bg-[#e1f1fb] text-[#0b4f8a] font-black">{index + 1}</div>
-                    <h3 className="text-sm font-black text-slate-900">{title}</h3>
-                    <p className="mt-2 text-xs leading-5 text-slate-600">{desc}</p>
+                  <div key={title} className="flex items-start gap-4 py-4 first:pt-0 last:pb-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#e1f1fb] text-xs font-black text-[#0b4f8a]">{index + 1}</div>
+                    <div>
+                      <h3 className="text-sm font-extrabold text-[#082c4d]">{title}</h3>
+                      <p className="mt-1 text-xs leading-5 text-slate-600">{desc}</p>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -134,63 +157,71 @@ const FeaturesPage = () => {
         </div>
       </section>
 
-      <section className="bg-[#f5faff] py-20">
+      <section className="border-b border-slate-200 bg-white py-16 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mb-10 text-center">
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0b4f8a]">Core capabilities</p>
-            <h2 className="mt-3 text-4xl font-black text-slate-900">Everything needed for a reliable campus store workflow</h2>
+          <div className="mb-9 max-w-2xl">
+            <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a]">Core capabilities</p>
+            <h2 className="mt-2 text-3xl font-black leading-tight text-[#082c4d] sm:text-4xl">One workflow for the work that matters.</h2>
+            <p className="mt-3 leading-7 text-slate-600">Coordinate requests, approvals, and inventory with clear ownership at every stage.</p>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
-            {featureGroups.map((group) => (
-              <div key={group.title} className={`rounded-[28px] border border-slate-200 bg-gradient-to-br ${group.accent} p-6`}>
-                <div className="mb-5 inline-flex rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-700">{group.title}</div>
-                <ul className="space-y-3 text-sm leading-7 text-slate-700">
+            {featureGroups.map((group) => {
+              const GroupIcon = group.icon;
+              return (
+              <article key={group.title} className="rounded-lg border border-slate-200 bg-[#f8fafc] p-5 shadow-sm transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5 sm:p-6">
+                <div className="mb-5 flex items-center gap-3">
+                  <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${group.iconTone}`}><GroupIcon size={20} /></span>
+                  <h3 className="text-base font-extrabold text-[#082c4d]">{group.title}</h3>
+                </div>
+                <ul className="space-y-3 text-sm leading-6 text-slate-600">
                   {group.items.map((item) => (
                     <li key={item} className="flex items-start gap-3">
-                      <span className="mt-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-[10px] font-bold text-white">✓</span>
+                      <CheckCircle2 size={16} className="mt-1 shrink-0 text-emerald-600" aria-hidden="true" />
                       <span>{item}</span>
                     </li>
                   ))}
                 </ul>
-              </div>
-            ))}
+              </article>
+              );
+            })}
           </div>
         </div>
       </section>
 
-      <section className="py-20 bg-white">
+      <section className="bg-[#f3f7fb] py-16 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mb-10 text-center">
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0b4f8a]">Designed for every role</p>
-            <h2 className="mt-3 text-4xl font-black text-slate-900">One platform, multiple responsibilities</h2>
+          <div className="mb-9 max-w-2xl">
+            <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a]">Designed for every role</p>
+            <h2 className="mt-2 text-3xl font-black leading-tight text-[#082c4d] sm:text-4xl">The right tools for each responsibility.</h2>
+            <p className="mt-3 leading-7 text-slate-600">Role-based access gives each team member a focused view and a clear next step.</p>
           </div>
 
           <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
             {roleCards.map((role) => (
-              <div key={role.label} className="rounded-[26px] border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-lg">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#e1f1fb] text-3xl">{role.icon}</div>
-                <h3 className="mt-5 text-xl font-black text-slate-900">{role.label}</h3>
-                <p className="mt-3 text-sm leading-7 text-slate-600">{role.text}</p>
-              </div>
+              <article key={role.label} className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-[#0b4f8a]">
+                  <role.icon size={20} aria-hidden="true" />
+                </div>
+                <h3 className="mt-4 text-lg font-extrabold text-[#082c4d]">{role.label}</h3>
+                <p className="mt-2 text-sm leading-6 text-slate-600">{role.text}</p>
+              </article>
             ))}
           </div>
         </div>
       </section>
 
-      <section className="bg-[#eef5ef] py-16">
+      <section className="bg-[#082c4d] py-14 text-white sm:py-16">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="rounded-[30px] border border-[#d4af37]/30 bg-white p-8 shadow-[0_20px_50px_rgba(50,82,83,0.08)] md:p-10">
-            <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
               <div className="max-w-2xl">
-                <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#0b4f8a]">Ready for action</p>
-                <h3 className="mt-3 text-3xl font-black text-slate-900 md:text-4xl">Operational clarity for faculty, staff, and leadership.</h3>
+                <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#f0d778]">Ready for action</p>
+                <h3 className="mt-3 text-3xl font-black leading-tight text-white sm:text-4xl">Operational clarity for faculty, staff, and leadership.</h3>
               </div>
               <div className="flex flex-col gap-3 sm:flex-row">
-                <Link to="/login" className="inline-flex items-center justify-center rounded-full bg-[#003366] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-[#003366]/15 transition hover:bg-[#0b4f8a]">Enter dashboard</Link>
-                <Link to="/contact" className="inline-flex items-center justify-center rounded-full border border-[#d4af37]/60 bg-[#fffaf0] px-6 py-3 text-sm font-semibold text-[#003366] transition hover:border-[#d4af37] hover:bg-[#f8f1d8]">Book a demo</Link>
+                <Link to="/login" className="inline-flex items-center justify-center rounded-lg bg-[#d4af37] px-5 py-3 text-sm font-extrabold text-[#082c4d] transition hover:bg-[#f0d778]">Enter dashboard <ArrowRight className="ml-2 h-4 w-4" /></Link>
+                <Link to="/contact" className="inline-flex items-center justify-center rounded-lg border border-white/35 bg-white/10 px-5 py-3 text-sm font-bold text-white transition hover:bg-white/15">Book a demo</Link>
               </div>
-            </div>
           </div>
         </div>
       </section>

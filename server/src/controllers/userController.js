@@ -3,8 +3,14 @@ import bcryptjs from 'bcryptjs';
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS } from '../config/roles.js';
 import AuditLog from '../models/AuditLog.js';
 import { notifyWorkflowNotification } from '../../socket.js';
-import { DEPARTMENTS } from '../../../shared/departments.js';
+import { DEPARTMENTS, normalizeDepartment } from '../../../shared/departments.js';
+import { normalizeUserRole } from '../../../shared/userAccountNormalization.js';
 import { USER_STATUSES } from '../constants/statuses.js';
+
+const employeeIdMatches = (employeeId) => new RegExp(
+  `^${employeeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+  'i',
+);
 
 export const getAllUsers = async (req, res, next) => {
   try {
@@ -81,39 +87,82 @@ export const resetUserPassword = async (req, res, next) => {
   }
 };
 
+const createUserAccount = async (input, actor) => {
+  const name = typeof input?.name === 'string' ? input.name.trim() : '';
+  const normalizedEmail = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+  const password = typeof input?.password === 'string' ? input.password : '';
+  const employeeId = typeof input?.employeeId === 'string' ? input.employeeId.trim() : '';
+  const submittedRole = typeof input?.role === 'string' ? input.role.trim() : '';
+  const role = normalizeUserRole(submittedRole);
+  const submittedDepartment = typeof input?.department === 'string' ? input.department.trim() : '';
+  const department = normalizeDepartment(submittedDepartment);
+
+  if (!name || !normalizedEmail || !password || password.length < 8 || !employeeId || !submittedDepartment || !role) {
+    throw Object.assign(new Error('Name, email, employee ID, password (at least 8 characters), role, and department are required.'), { status: 400 });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    throw Object.assign(new Error('Enter a valid email address.'), { status: 400 });
+  }
+  if (!DEPARTMENTS.includes(department)) {
+    throw Object.assign(new Error(`Select a valid department. '${submittedDepartment}' is not in the department list.`), { status: 400 });
+  }
+  if (await User.exists({ email: normalizedEmail })) {
+    throw Object.assign(new Error('An account with that email already exists.'), { status: 409 });
+  }
+  if (await User.exists({ employeeId: employeeIdMatches(employeeId) })) {
+    throw Object.assign(new Error('An account with that employee ID already exists.'), { status: 409 });
+  }
+  if (role === ROLES.HEAD && await User.exists({ role: ROLES.HEAD, department, isActive: true })) {
+    throw Object.assign(new Error('An active Head is already assigned to that department. Choose another department or assign this employee a different role.'), { status: 409 });
+  }
+
+  const permissions = ROLE_PERMISSIONS[role] || [];
+  const user = await User.create({ name, email: normalizedEmail, password: await bcryptjs.hash(password, 12), role, requestedRole: role, department, employeeId, permissions, status: USER_STATUSES.ACTIVE, isActive: true, approvedBy: actor._id, approvedAt: new Date() });
+  await AuditLog.create({ actor: actor._id, actorRole: actor.role, actorDepartment: actor.department, action: 'user.create', entity: 'User', entityId: user._id, newValue: { name: user.name, email: user.email, role: user.role, department: user.department, employeeId: user.employeeId } });
+  return user;
+};
+
+const accountCreationErrorMessage = (error) => {
+  if (error.status) return error.message;
+  if (error.code === 11000) {
+    if (error.keyPattern?.role && error.keyPattern?.department) return 'An active Head is already assigned to that department.';
+    const duplicateField = Object.keys(error.keyPattern || {})[0] || 'account field';
+    return `An account with that ${duplicateField} already exists.`;
+  }
+  if (error.name === 'ValidationError') return Object.values(error.errors).map((validationError) => validationError.message).join(' ');
+  return 'A server error prevented this account from being created.';
+};
+
 export const createUser = async (req, res, next) => {
   try {
-    const { name, email, password, role, department, employeeId } = req.body;
-    const normalizedEmail = email?.trim().toLowerCase();
-    if (!name?.trim() || !normalizedEmail || !password || password.length < 8 || !employeeId?.trim() || !department?.trim() || !Object.values(ROLES).includes(role)) {
-      return res.status(400).json({ message: 'Name, email, employee ID, password (at least 8 characters), role, and department are required.' });
-    }
-    const normalizedDepartment = department.trim();
-    if (!DEPARTMENTS.includes(normalizedDepartment)) return res.status(400).json({ message: `Select a valid department. '${normalizedDepartment}' is not in the department list.` });
-    if (await User.exists({ email: normalizedEmail })) return res.status(409).json({ message: 'An account with that email already exists.' });
-    if (employeeId && await User.exists({ employeeId: employeeId.trim() })) return res.status(409).json({ message: 'An account with that employee ID already exists.' });
-    if (role === ROLES.HEAD && await User.exists({ role: ROLES.HEAD, department: normalizedDepartment, isActive: true })) {
-      return res.status(409).json({ message: 'An active Head is already assigned to that department. Choose another department or assign this employee a different role.' });
-    }
-    const permissions = ROLE_PERMISSIONS[role] || [];
-    const user = await User.create({ name: name.trim(), email: normalizedEmail, password: await bcryptjs.hash(password, 12), role, requestedRole: role, department: normalizedDepartment, employeeId: employeeId?.trim() || undefined, permissions, status: USER_STATUSES.ACTIVE, isActive: true, approvedBy: req.user._id, approvedAt: new Date() });
-    await AuditLog.create({ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: 'user.create', entity: 'User', entityId: user._id, newValue: { name: user.name, email: user.email, role: user.role, department: user.department, employeeId: user.employeeId } });
+    const user = await createUserAccount(req.body, req.user);
     const result = user.toObject();
     delete result.password;
     return res.status(201).json({ success: true, data: result });
   } catch (err) {
-    if (err.code === 11000) {
-      const duplicateField = Object.keys(err.keyPattern || {})[0] || 'account field';
-      if (err.keyPattern?.role && err.keyPattern?.department) {
-        return res.status(409).json({ message: 'An active Head is already assigned to that department. Choose another department or assign this employee a different role.' });
-      }
-      return res.status(409).json({ message: `An account with that ${duplicateField} already exists.` });
-    }
-    if (err.name === 'ValidationError') {
-      return res.status(400).json({ message: Object.values(err.errors).map((validationError) => validationError.message).join(' ') });
-    }
+    if (err.status || err.code === 11000 || err.name === 'ValidationError') return res.status(err.status || (err.code === 11000 ? 409 : 400)).json({ message: accountCreationErrorMessage(err) });
     return next(err);
   }
+};
+
+export const bulkCreateUsers = async (req, res) => {
+  const accounts = req.body?.users;
+  if (!Array.isArray(accounts) || accounts.length === 0) return res.status(400).json({ success: false, message: 'Provide at least one account row.' });
+  if (accounts.length > 100) return res.status(400).json({ success: false, message: 'Bulk upload is limited to 100 accounts per batch.' });
+
+  const results = [];
+  for (const [index, account] of accounts.entries()) {
+    const row = Number.isInteger(account?.row) && account.row >= 2 ? account.row : index + 2;
+    try {
+      const user = await createUserAccount(account, req.user);
+      results.push({ row, success: true, user: { _id: user._id, name: user.name, email: user.email, employeeId: user.employeeId, role: user.role, department: user.department } });
+    } catch (error) {
+      results.push({ row, success: false, email: typeof account?.email === 'string' ? account.email.trim() : '', message: accountCreationErrorMessage(error) });
+    }
+  }
+
+  const created = results.filter((result) => result.success).length;
+  res.json({ success: true, data: { results, summary: { total: results.length, created, failed: results.length - created } } });
 };
 
 export const getDepartmentUsers = async (req, res, next) => {
@@ -148,7 +197,7 @@ export const updateUserRole = async (req, res, next) => {
     const existingUser = await User.findById(userId).select('role department isActive status sessionVersion');
     if (!existingUser) return res.status(404).json({ message: 'User not found.' });
     if (normalizedEmail && await User.exists({ _id: { $ne: userId }, email: normalizedEmail })) return res.status(409).json({ message: 'An account with that email already exists.' });
-    if (normalizedEmployeeId && await User.exists({ _id: { $ne: userId }, employeeId: normalizedEmployeeId })) return res.status(409).json({ message: 'An account with that employee ID already exists.' });
+    if (normalizedEmployeeId && await User.exists({ _id: { $ne: userId }, employeeId: employeeIdMatches(normalizedEmployeeId) })) return res.status(409).json({ message: 'An account with that employee ID already exists.' });
     if (existingUser.role === ROLES.ADMIN && role !== ROLES.ADMIN && existingUser.isActive && await User.countDocuments({ role: ROLES.ADMIN, isActive: true }) <= 1) return res.status(400).json({ message: 'The last active administrator cannot be demoted.' });
     if (role === ROLES.HEAD && !(department || existingUser.department)) return res.status(400).json({ message: 'A Head must have a department.' });
     if (role === ROLES.HEAD && (isActive !== false) && await User.exists({ _id: { $ne: userId }, role: ROLES.HEAD, department: department || existingUser.department, isActive: true })) return res.status(409).json({ message: 'An active Head is already assigned to this department.' });
@@ -180,9 +229,12 @@ export const approveUser = async (req, res, next) => {
     if (!user) return res.status(404).json({ message: 'User not found.' });
     if (user.status !== USER_STATUSES.PENDING) return res.status(409).json({ message: 'Only pending employees can be approved.' });
     const role = req.body.role || user.requestedRole || ROLES.REQUESTER;
-    const department = req.body.department || user.department;
+    const department = normalizeDepartment(req.body.department || user.department);
     if (!Object.values(ROLES).includes(role)) return res.status(400).json({ message: 'Invalid canonical role.' });
     if (!department || !DEPARTMENTS.includes(department)) return res.status(400).json({ message: 'An approved user must have a canonical department.' });
+    if (role === ROLES.HEAD && await User.exists({ role: ROLES.HEAD, department, isActive: true, _id: { $ne: user._id } })) {
+      return res.status(409).json({ message: 'An active Head is already assigned to this department.' });
+    }
     const previousValue = { status: user.status, role: user.role, department: user.department, permissions: user.permissions };
     user.role = role;
     user.department = department;
@@ -201,7 +253,7 @@ export const approveUser = async (req, res, next) => {
     notifyWorkflowNotification({ type: 'account_approved', message: 'Your BDU Smart Store account has been approved.', userId: user._id });
     res.json({ success: true, data: user.toObject({ transform: (_doc, result) => { delete result.password; return result; } }) });
   } catch (err) {
-    if (err.code === 11000 && req.body.role === ROLES.HEAD) return res.status(409).json({ message: 'An active Head is already assigned to this department.' });
+    if (err.code === 11000 && err.keyPattern?.role && err.keyPattern?.department) return res.status(409).json({ message: 'An active Head is already assigned to this department.' });
     next(err);
   }
 };
@@ -264,4 +316,4 @@ export const deleteUser = async (req, res, next) => {
   }
 };
 
-export default { getAllUsers, getUser, getUserActivity, resetUserPassword, getDepartmentUsers, getStorekeepers, updateUserRole, approveUser, rejectUser, updateUserStatus, deleteUser };
+export default { getAllUsers, getUser, getUserActivity, resetUserPassword, createUser, bulkCreateUsers, getDepartmentUsers, getStorekeepers, updateUserRole, approveUser, rejectUser, updateUserStatus, deleteUser };

@@ -53,7 +53,7 @@ const buildFallbackReply = (rawQuestion, pendingRequests, lowStockItems) => {
   return `I reviewed the current property admin workspace. ${pendingText} ${stockText} If you want, I can help you prioritize authorizations, inventory checks, or follow-up actions.`;
 };
 
-export default function PropertyAdminSmartPanel({ pendingRequests = 5, lowStockItems = 23, onNavigate }) {
+export default function PropertyAdminSmartPanel({ pendingRequests = 0, lowStockItems = 0, onNavigate }) {
   const [connection, setConnection] = useState('checking');
   const [lastChecked, setLastChecked] = useState(null);
   const [question, setQuestion] = useState('');

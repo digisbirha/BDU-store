@@ -1,4 +1,5 @@
 import SupportRequest from '../models/SupportRequest.js';
+import SupportTicket from '../models/SupportTicket.js';
 import AuditLog from '../models/AuditLog.js';
 import bcryptjs from 'bcryptjs';
 import User from '../models/User.js';
@@ -7,6 +8,14 @@ import SystemSetting from '../models/SystemSetting.js';
 import nodemailer from 'nodemailer';
 import { ROLE_PERMISSIONS, ROLES } from '../config/roles.js';
 import { normalizeDepartment } from '../../../shared/departments.js';
+import { getEthiopianPhoneVariants, normalizeEthiopianPhone, validateEthiopianPhone } from '../../../shared/ethiopianPhone.js';
+
+const getTelegramChatId = () => process.env.TELEGRAM_CHAT_ID?.trim()
+  || process.env.TELEGRAM_DEFAULT_CHAT_ID?.trim()
+  || '';
+const isTelegramConfigured = () => Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim() && getTelegramChatId());
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const requestedRoleMap = {
   Requester: ROLES.REQUESTER,
@@ -26,15 +35,16 @@ const sendTeamContactEmail = async (supportRequest) => {
   const configuredEmail = (await SystemSetting.findOne({ key: 'email' }).lean())?.value || {};
   const host = configuredEmail.host || process.env.SMTP_HOST;
   const username = configuredEmail.username || process.env.SMTP_USER;
-  const password = configuredEmail.password || process.env.SMTP_PASSWORD;
+  const password = configuredEmail.password || process.env.SMTP_PASS || process.env.SMTP_PASSWORD;
   const recipient = process.env.SUPPORT_EMAIL || 'it.support@bdu.edu.et';
   if (!configuredEmail.enabled && !process.env.SMTP_HOST) return { status: 'not_configured', recipient, detail: 'Email delivery is disabled in Email Settings.' };
   if (!host || !username || !password) return { status: 'not_configured', recipient, detail: 'SMTP settings are incomplete.' };
 
+  const port = Number(configuredEmail.port || process.env.SMTP_PORT || 587);
   const transport = nodemailer.createTransport({
     host,
-    port: Number(configuredEmail.port || process.env.SMTP_PORT || 587),
-    secure: configuredEmail.encryption === 'SSL/TLS' || process.env.SMTP_SECURE === 'true',
+    port,
+    secure: configuredEmail.encryption === 'SSL/TLS' || process.env.SMTP_SECURE === 'true' || port === 465,
     auth: { user: username, pass: password },
   });
 
@@ -83,8 +93,8 @@ const sendTeamContactSms = async (supportRequest) => {
 };
 
 const sendTeamTelegram = async (supportRequest) => {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const chatId = getTelegramChatId();
   if (!token || !chatId) return { status: 'not_configured', detail: 'Configure the Telegram bot token and destination chat to enable notifications.' };
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
@@ -136,6 +146,8 @@ export const updateSupportRequestStatus = async (req, res, next) => {
 export const createSupportRequest = async (req, res) => {
   try {
     const { name, email, department, employeeId, supervisorName, usernamePreference, sex, phone, requestedRole, subject, message, source = 'Contact', priority = 'Normal' } = req.body;
+    const phoneError = validateEthiopianPhone(phone, { required: source === 'Login' });
+    if (phoneError) return res.status(400).json({ success: false, message: phoneError });
 
     if (!name?.trim() || !email?.trim() || !message?.trim()) {
       return res.status(400).json({ success: false, message: 'Name, email, and message are required.' });
@@ -153,7 +165,7 @@ export const createSupportRequest = async (req, res) => {
       supervisorName,
       usernamePreference,
       sex,
-      phone,
+      phone: normalizeEthiopianPhone(phone),
       requestedRole,
       subject: subject?.trim() || (source === 'Login' ? 'Account activation request' : 'General support request'),
       message,
@@ -197,6 +209,151 @@ export const createSupportRequest = async (req, res) => {
   }
 };
 
+export const getPublicSupportNotificationConfig = async (req, res, next) => {
+  try {
+    const emailSetting = (await SystemSetting.findOne({ key: 'email' }).lean())?.value || {};
+    const smsConfigured = (process.env.SMS_PROVIDER || '').toLowerCase() === 'twilio' && Boolean(process.env.SMS_ACCOUNT_SID && process.env.SMS_AUTH_TOKEN && process.env.SMS_FROM);
+    const telegramConfigured = isTelegramConfigured();
+    return res.json({
+      success: true,
+      data: {
+        email: Boolean(emailSetting.enabled && emailSetting.host && emailSetting.username),
+        sms: smsConfigured,
+        telegram: telegramConfigured,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getAdminSupportNotificationConfig = async (req, res, next) => {
+  try {
+    const emailSetting = (await SystemSetting.findOne({ key: 'email' }).lean())?.value || {};
+    return res.json({
+      success: true,
+      data: {
+        email: {
+          enabled: Boolean(emailSetting.enabled),
+          host: emailSetting.host || '',
+          port: Number(emailSetting.port || 587),
+          username: emailSetting.username || '',
+          fromEmail: emailSetting.fromEmail || '',
+          replyTo: emailSetting.replyTo || '',
+          configured: Boolean(emailSetting.host && emailSetting.username),
+        },
+        sms: {
+          enabled: (process.env.SMS_PROVIDER || '').toLowerCase() === 'twilio',
+          configured: Boolean(process.env.SMS_ACCOUNT_SID && process.env.SMS_AUTH_TOKEN && process.env.SMS_FROM),
+        },
+        telegram: {
+          enabled: isTelegramConfigured(),
+          configured: isTelegramConfigured(),
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const updateSupportNotificationConfig = async (req, res, next) => {
+  try {
+    const email = req.body?.email || {};
+    const previous = await SystemSetting.findOne({ key: 'email' }).lean();
+    const nextEmail = { ...(previous?.value || {}), ...email };
+    const setting = await SystemSetting.findOneAndUpdate(
+      { key: 'email' },
+      { $set: { value: nextEmail, updatedBy: req.user._id } },
+      { upsert: true, returnDocument: 'after', runValidators: true }
+    ).lean();
+    return res.json({ success: true, data: setting.value });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const testSupportNotificationChannel = async (req, res, next) => {
+  try {
+    const channel = String(req.body?.channel || '').toLowerCase();
+    const supportRequest = {
+      _id: 'SUPPORT-TEST',
+      name: req.user?.name || 'BDU Support Test',
+      email: req.user?.email || '',
+      department: req.user?.department || '',
+      subject: 'Support notification test',
+    };
+
+    let result;
+    if (channel === 'email') result = await deliverSafely('email', () => sendTeamContactEmail(supportRequest));
+    else if (channel === 'sms') result = await deliverSafely('SMS', () => sendTeamContactSms(supportRequest));
+    else if (channel === 'telegram') result = await deliverSafely('Telegram', () => sendTeamTelegram(supportRequest));
+    else return res.status(400).json({ success: false, message: 'Channel must be email, sms, or telegram.' });
+
+    const success = result.status === 'sent';
+    return res.status(success ? 200 : 400).json({ success, message: success ? 'Test notification sent.' : result.detail, data: result });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const createSupportTicket = async (req, res, next) => {
+  try {
+    const { name, email, phone = '', subject, message, priority = 'Normal' } = req.body;
+    const phoneError = validateEthiopianPhone(phone);
+    if (phoneError) return res.status(400).json({ success: false, message: phoneError });
+    if (!name?.trim() || !email?.trim() || !subject?.trim() || !message?.trim()) {
+      return res.status(400).json({ success: false, message: 'Name, email, subject, and message are required.' });
+    }
+
+    const normalizedPhone = normalizeEthiopianPhone(phone);
+    const referenceId = `SUP-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    const ticket = await SupportTicket.create({
+      referenceId,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      phone: normalizedPhone,
+      subject: subject.trim(),
+      message: message.trim(),
+      priority: priority === 'Urgent' ? 'Urgent' : 'Normal',
+      source: 'Contact',
+    });
+
+    const [emailDelivery, smsDelivery, telegramDelivery] = await Promise.all([
+      deliverSafely('email', () => sendTeamContactEmail(ticket)),
+      deliverSafely('SMS', () => sendTeamContactSms(ticket)),
+      deliverSafely('Telegram', () => sendTeamTelegram(ticket)),
+    ]);
+    ticket.delivery = { email: emailDelivery, sms: smsDelivery, telegram: telegramDelivery, checkedAt: new Date() };
+    await ticket.save();
+
+    return res.status(201).json({
+      success: true,
+      message: 'Your support ticket was saved.',
+      data: { referenceId: ticket.referenceId, status: ticket.status, delivery: ticket.delivery },
+    });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ success: false, message: 'A support ticket with this reference already exists.' });
+    return next(error);
+  }
+};
+
+export const updateSupportTicketStatus = async (req, res, next) => {
+  try {
+    const statusMap = { open: 'open', in_progress: 'in_progress', resolved: 'resolved' };
+    const status = statusMap[String(req.body.status || '').toLowerCase().replace(/[- ]/g, '_')];
+    if (!status) return res.status(400).json({ success: false, message: 'Status must be open, in_progress, or resolved.' });
+
+    const ticket = await SupportTicket.findByIdAndUpdate(req.params.ticketId, { status }, { returnDocument: 'after', runValidators: true });
+    if (!ticket) return res.status(404).json({ success: false, message: 'Support ticket not found.' });
+
+    await AuditLog.create({ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: 'support.ticket_status_updated', entity: 'SupportTicket', entityId: ticket._id, newValue: { status } });
+    return res.json({ success: true, data: ticket });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const activateAccountFromRequest = async (req, res, next) => {
   try {
     const request = await SupportRequest.findById(req.params.requestId);
@@ -206,17 +363,23 @@ export const activateAccountFromRequest = async (req, res, next) => {
 
     const role = normalizeRequestedRole(request.requestedRole);
     const password = req.body.password;
-    const employeeId = req.body.employeeId?.trim() || request.employeeId?.trim();
-    const submittedDepartment = req.body.department?.trim() || request.department?.trim();
+    const employeeId = (typeof req.body.employeeId === 'string' ? req.body.employeeId.trim() : '') || request.employeeId?.trim();
+    const submittedDepartment = (typeof req.body.department === 'string' ? req.body.department.trim() : '') || request.department?.trim();
+    const submittedPhone = typeof req.body.phone === 'string' ? req.body.phone.trim() : request.phone?.trim() || '';
+    const phone = normalizeEthiopianPhone(submittedPhone);
     const department = normalizeDepartment(submittedDepartment);
     if (!role) return res.status(400).json({ success: false, message: 'This account request has an invalid role. Ask the employee to submit it again.' });
     if (!password || password.length < 8 || !employeeId || !submittedDepartment) return res.status(400).json({ success: false, message: 'A password of at least 8 characters, employee ID, and department are required to activate this account.' });
+    const phoneError = validateEthiopianPhone(phone, { required: true });
+    if (phoneError) return res.status(400).json({ success: false, message: phoneError });
     if (!department) return res.status(400).json({ success: false, message: `Select a valid department. '${submittedDepartment}' is not in the department list.` });
-    if (await User.exists({ email: request.email })) return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
-    if (await User.exists({ employeeId })) return res.status(409).json({ success: false, message: 'An account with this employee ID already exists.' });
+    const normalizedEmail = request.email.trim().toLowerCase();
+    if (await User.exists({ email: normalizedEmail })) return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+    if (await User.exists({ employeeId: new RegExp(`^${escapeRegex(employeeId)}$`, 'i') })) return res.status(409).json({ success: false, message: 'An account with this employee ID already exists.' });
+    if (await User.exists({ phone: { $in: getEthiopianPhoneVariants(phone) } })) return res.status(409).json({ success: false, message: 'An account with this phone number already exists.' });
     if (role === ROLES.HEAD && await User.exists({ role: ROLES.HEAD, department, isActive: true })) return res.status(409).json({ success: false, message: 'An active Head is already assigned to this department.' });
 
-    const user = await User.create({ name: request.name, email: request.email, password: await bcryptjs.hash(password, 12), role, requestedRole: role, department, employeeId, permissions: ROLE_PERMISSIONS[role] || [], status: 'active', isActive: true, approvedBy: req.user._id, approvedAt: new Date() });
+    const user = await User.create({ name: request.name, email: normalizedEmail, phone, password: await bcryptjs.hash(password, 12), role, requestedRole: role, department, employeeId, permissions: ROLE_PERMISSIONS[role] || [], status: 'active', isActive: true, approvedBy: req.user._id, approvedAt: new Date() });
     request.status = 'Resolved';
     await request.save();
     await AuditLog.create({ actor: req.user._id, actorRole: req.user.role, actorDepartment: req.user.department, action: 'support.account_activated', entity: 'SupportRequest', entityId: request._id, newValue: { status: request.status, userId: user._id, role: user.role, department: user.department } });

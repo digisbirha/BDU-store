@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, CircleUserRound, Clock3, FileText, FileWarning, Info, LayoutDashboard, LogOut, Menu, Package, Plus, RefreshCw, RotateCcw, Search, UserRound } from 'lucide-react';
+import { AlertTriangle, Bell, Check, CheckCircle2, Clock3, FileText, Info, RefreshCw, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../hooks/useAuth';
 import notificationService from '../../services/notificationService';
-import bduLogo from '../../assets/logo.png';
 import RequesterPageFooter from '../../components/layout/RequesterPageFooter';
+import RequesterSidebar from '../../components/layout/RequesterSidebar';
+import RequesterWorkspaceHeader from '../../components/layout/RequesterWorkspaceHeader';
 
-const navItems = [['Dashboard', LayoutDashboard], ['New Request', Plus], ['My Requests', FileText], ['Material Returns', RotateCcw], ['Loss Reports', FileWarning], ['My Approvals', CheckCircle2], ['Items Catalog', Package], ['Profile', UserRound]];
 const fieldClass = 'rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs text-slate-700 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100';
 const typeOptions = ['Approval', 'Pending', 'Completed', 'Issue', 'Rejected', 'Information', 'Alert'];
 
@@ -82,8 +81,7 @@ function normalizeNotification(notification) {
 
 export default function NotificationsPage() {
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
-  const [profilePhoto] = useState(() => localStorage.getItem('bdu-profile-photo') || '');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('All');
@@ -189,82 +187,30 @@ export default function NotificationsPage() {
     if (label === 'Dashboard') navigate('/dashboard');
     if (label === 'New Request') navigate('/requests/create');
     if (label === 'My Requests') navigate('/requests/my-requests');
+    if (label === 'Request Tracking') navigate('/dashboard?section=request-tracking');
     if (label === 'Material Returns') navigate('/dashboard?section=material-returns');
+    if (label === 'Fixed Asset Returns') navigate('/dashboard?section=fixed-asset-returns');
     if (label === 'Loss Reports') navigate('/dashboard?section=loss-reports');
     if (label === 'My Approvals') navigate('/requests/my-approvals');
     if (label === 'Items Catalog') navigate('/items/catalog');
     if (label === 'Profile') navigate('/profile');
   };
 
-  const signOut = () => {
-    logout();
-    navigate('/login');
-  };
-
-  const name = user?.name || 'Authenticated user';
 
   return (
     <div className="flex min-h-screen bg-[#f8fbfa] text-slate-800">
-      <aside className="hidden w-48 shrink-0 flex-col bg-[#124a35] text-white md:flex">
-        <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
-            <img src={bduLogo} alt="BDU Logo" className="h-full w-full object-contain" />
-          </div>
-          <div>
-            <p className="text-[11px] font-bold">BDU Smart Store</p>
-            <p className="text-[10px] text-emerald-100">Management System</p>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-2 py-5">
-          {navItems.map(([label, Icon]) => (
-            <button key={label} type="button" onClick={() => selectNav(label)} className="flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-[11px] font-semibold text-emerald-50 hover:bg-white/10">
-              <Icon className="h-4 w-4" />
-              {label}
-            </button>
-          ))}
-          <div className="my-5 border-t border-white/15" />
-          <button type="button" onClick={() => selectNav('Notifications')} className="flex w-full items-center gap-3 rounded-lg bg-[#2ca653] px-3 py-3 text-left text-[11px] font-semibold text-white shadow-sm">
-            <Bell className="h-4 w-4" />
-            Notifications
-            <span className="ml-auto rounded-full bg-blue-500 px-2 py-0.5 text-[10px]">{unread}</span>
-          </button>
-        </nav>
-
-        <button type="button" onClick={signOut} className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold">
-          <LogOut className="h-4 w-4" />
-          Logout
-        </button>
-      </aside>
+      <RequesterSidebar activeLabel="" onNavigate={selectNav} collapsed={sidebarCollapsed} />
 
       <main className="min-w-0 flex-1">
-        <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-9">
-          <div className="flex items-center gap-4">
-            <Menu className="h-5 w-5 text-slate-500 md:hidden" />
-            <div>
-              <p className="text-[11px] font-bold text-slate-500">User workspace</p>
-              <h1 className="text-xl font-extrabold text-[#164b37]">Notifications</h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="hidden items-center gap-2 text-[10px] sm:flex">
-              <CalendarDays className="h-4 w-4 text-slate-500" />
-              <b>{new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())}</b>
-            </div>
-
-            <div className="flex items-center gap-2 border-l border-slate-200 pl-4">
-              <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-emerald-100">
-                {profilePhoto ? <img src={profilePhoto} alt="Profile" className="h-full w-full object-cover" /> : <CircleUserRound className="h-5 w-5 text-emerald-700" />}
-              </div>
-              <div className="hidden text-left text-[10px] sm:block">
-                <b>{name}</b>
-                <p className="text-slate-500">Requester</p>
-              </div>
-              <ChevronDown className="h-3 w-3 text-slate-500" />
-            </div>
-          </div>
-        </header>
+        <RequesterWorkspaceHeader
+          title="Notifications"
+          activeLabel="Notifications"
+          description="Review updates about your requests and workflow."
+          onNavigate={selectNav}
+          onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
+          onRefresh={() => void loadNotifications(true)}
+          isRefreshing={refreshing}
+        />
 
         <div className="mx-auto max-w-[1500px] space-y-5 p-5 lg:p-8">
           <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">

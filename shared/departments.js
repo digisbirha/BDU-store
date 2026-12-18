@@ -88,6 +88,7 @@ export const DEPARTMENT_ALIASES = Object.freeze({
   cs: 'Computer Science',
   it: 'Information Technology',
   sw: 'Social Work',
+  'central store': 'Store',
 });
 
 export const normalizeDepartment = (value) => {

@@ -52,4 +52,6 @@ requestItemSchema.pre('validate', async function validateQuantityChain() {
   if (![returnedQuantity, returnReservedQuantity, lostQuantity, lossReservedQuantity].every((quantity) => Number.isInteger(quantity) && quantity >= 0) || returnedQuantity + returnReservedQuantity + lostQuantity + lossReservedQuantity > issuedQuantity) throw new Error('Returned, lost, and reserved quantities cannot exceed the issued quantity.');
 });
 
+requestItemSchema.index({ request: 1, item: 1 });
+
 export default mongoose.model('RequestItem', requestItemSchema);

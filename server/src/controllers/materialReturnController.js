@@ -8,7 +8,7 @@ import RequestItem from '../models/RequestItem.js';
 import StockTransaction from '../models/StockTransaction.js';
 import User from '../models/User.js';
 import { ROLES } from '../config/roles.js';
-import { REQUEST_STATUSES } from '../constants/statuses.js';
+import { REQUEST_STATUSES, REQUEST_WORKFLOW_STATUSES } from '../constants/statuses.js';
 import { notifyLowStock, notifyWorkflowNotification } from '../../socket.js';
 
 const conditions = ['good', 'damaged', 'partially_damaged', 'defective', 'needs_repair', 'missing_parts', 'expired', 'obsolete'];
@@ -47,7 +47,7 @@ export const createMaterialReturn = async (req, res, next) => {
     const request = await MaterialRequest.findOne({
       _id: requestId,
       requester: req.user._id,
-      status: { $in: [REQUEST_STATUSES.ISSUED, REQUEST_STATUSES.TRANSACTION_RECORDED, REQUEST_STATUSES.COMPLETED] },
+      status: { $in: [REQUEST_STATUSES.ISSUED, REQUEST_STATUSES.TRANSACTION_RECORDED, REQUEST_STATUSES.COMPLETED, REQUEST_WORKFLOW_STATUSES.FULLY_ISSUED, REQUEST_WORKFLOW_STATUSES.COMPLETED] },
     }).select('_id requestCode requester department assignedStorekeeper status requestDate requiredDate');
     if (!request) return res.status(404).json({ success: false, message: 'An issued request belonging to you was not found.' });
     if (!request.assignedStorekeeper) return res.status(409).json({ success: false, message: 'This issued request has no assigned storekeeper to receive the return.' });

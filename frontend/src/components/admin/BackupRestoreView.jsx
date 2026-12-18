@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -10,7 +10,6 @@ import {
   FileArchive,
   Info,
   RefreshCw,
-  Settings2,
   ShieldCheck,
   Trash2,
   Upload,
@@ -19,6 +18,8 @@ import {
   Loader,
 } from 'lucide-react';
 import backupService from '../../services/backupService.js';
+import { useAuth } from '../../hooks/useAuth';
+import { ROLE_PERMISSIONS } from '../../../../shared/rolePermissions.js';
 
 function ActionCard({ Icon, title, description, children, tone = 'blue' }) {
   const tones = { blue: 'bg-blue-50 text-blue-600', green: 'bg-emerald-50 text-emerald-600', violet: 'bg-violet-50 text-violet-600' };
@@ -38,27 +39,7 @@ function ActionCard({ Icon, title, description, children, tone = 'blue' }) {
   );
 }
 
-function Toggle({ label, value, onChange, detail }) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <div>
-        <p className="text-[10px] font-bold text-slate-700">{label}</p>
-        {detail && <p className="text-[9px] text-slate-500">{detail}</p>}
-      </div>
-      <button
-        type="button"
-        aria-label={`Toggle ${label}`}
-        aria-pressed={value}
-        onClick={onChange}
-        className={`relative h-5 w-10 rounded-full ${value ? 'bg-blue-600' : 'bg-slate-300'}`}
-      >
-        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition ${value ? 'left-5' : 'left-0.5'}`} />
-      </button>
-    </div>
-  );
-}
-
-function RestoreModal({ backup, onClose, onRestore }) {
+function RestoreModal({ backup, onClose, onRestore, canRestore }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
@@ -84,8 +65,8 @@ function RestoreModal({ backup, onClose, onRestore }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-      <div className="rounded-lg bg-white p-6 shadow-lg w-full max-w-md">
-        <h3 className="text-lg font-bold text-slate-900">Restore Backup</h3>
+      <div role="dialog" aria-modal="true" aria-labelledby="restore-backup-title" className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <h3 id="restore-backup-title" className="text-lg font-bold text-slate-900">Restore Backup</h3>
         <p className="mt-1 text-sm text-slate-600">
           Restoring <strong>{backup.backupName}</strong>. This action cannot be undone.
         </p>
@@ -99,25 +80,30 @@ function RestoreModal({ backup, onClose, onRestore }) {
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+              required
+              disabled={!canRestore || isRestoring}
+              autoComplete="current-password"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:border-blue-500 disabled:bg-slate-50"
               placeholder="Enter your password"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-2.5 text-slate-500"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-2.5 text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             >
               {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>
           </div>
         </div>
 
-        {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+        {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
 
         <div className="mt-6 flex gap-3">
           <button
             type="button"
             onClick={onClose}
+            disabled={isRestoring}
             className="flex-1 rounded-md border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
           >
             Cancel
@@ -125,7 +111,7 @@ function RestoreModal({ backup, onClose, onRestore }) {
           <button
             type="button"
             onClick={handleRestore}
-            disabled={isRestoring}
+            disabled={isRestoring || !canRestore || !password}
             className="flex-1 flex items-center justify-center gap-2 rounded-md bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
           >
             {isRestoring && <Loader className="h-4 w-4 animate-spin" />}
@@ -138,6 +124,12 @@ function RestoreModal({ backup, onClose, onRestore }) {
 }
 
 export default function BackupRestoreView() {
+  const { user } = useAuth();
+  const allowedPermissions = ROLE_PERMISSIONS[user?.role] || [];
+  const effectivePermissions = Array.isArray(user?.permissions)
+    ? user.permissions.filter((permission) => allowedPermissions.includes(permission))
+    : allowedPermissions;
+  const canManageBackups = user?.role === 'admin' && effectivePermissions.includes('settings.manage');
   const [backups, setBackups] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -148,46 +140,38 @@ export default function BackupRestoreView() {
   const [selectedBackupId, setSelectedBackupId] = useState('');
   const [lastBackup, setLastBackup] = useState(null);
   const [successMessage, setSuccessMessage] = useState('');
-  const [compressed, setCompressed] = useState(true);
-  const [encrypted, setEncrypted] = useState(true);
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [deletingId, setDeletingId] = useState('');
 
   const selectClass = 'mt-1.5 h-8 w-full rounded-md border border-slate-200 bg-white px-2 text-[10px] text-slate-700 outline-none focus:border-blue-500';
   const backupScope = 'Material requests, approvals, inventory, documents, transactions, user roles, audit logs, and report configuration.';
 
-  // Fetch backups
-  useEffect(() => {
-    const loadBackups = async () => {
-      try {
-        setLoading(true);
-        const response = await backupService.listBackups();
-        setBackups(response.data || []);
-        setLastBackup(response.data?.[0] || null);
-      } catch (err) {
-        setError(err.message || 'Failed to load backups.');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadBackups();
+  const refreshBackups = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const response = await backupService.listBackups();
+      const data = Array.isArray(response.data) ? response.data : [];
+      setBackups(data);
+      setLastBackup(data[0] || null);
+      setSelectedBackupId((current) => current && data.some((backup) => backup._id === current && backup.isRestorable) ? current : '');
+    } catch (err) {
+      setError(err.message || 'Failed to load backups.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => { void refreshBackups(); }, [refreshBackups]);
 
   const handleCreateBackup = async () => {
     try {
       setCreating(true);
       setError('');
       setSuccessMessage('');
-      const response = await backupService.createBackup({ compressed, encrypted });
-
-      setSuccessMessage('Backup created successfully! Verifying...');
-      setTimeout(() => {
-        setSuccessMessage('');
-      }, 3000);
-
-      // Reload backups
-      const backupsResponse = await backupService.listBackups();
-      setBackups(backupsResponse.data || []);
-      setLastBackup(backupsResponse.data?.[0] || null);
+      const response = await backupService.createBackup({ retentionDays, compressed: false, encrypted: false });
+      await refreshBackups();
+      setSuccessMessage(response.message || 'Backup created successfully.');
     } catch (err) {
       setError(err.message || 'Failed to create backup.');
     } finally {
@@ -199,11 +183,10 @@ export default function BackupRestoreView() {
     try {
       setVerifying(backupId);
       setError('');
-      await backupService.verifyBackup(backupId);
-
-      // Reload backups
-      const response = await backupService.listBackups();
-      setBackups(response.data || []);
+      setSuccessMessage('');
+      const response = await backupService.verifyBackup(backupId);
+      await refreshBackups();
+      setSuccessMessage(response.message || 'Backup verification completed.');
     } catch (err) {
       setError(err.message || 'Verification failed.');
     } finally {
@@ -215,7 +198,8 @@ export default function BackupRestoreView() {
     try {
       await backupService.restoreBackup(backupId, password);
       setRestoreBackup(null);
-      setSuccessMessage('Backup restored successfully!');
+      await refreshBackups();
+      setSuccessMessage('Backup restored successfully.');
       setTimeout(() => setSuccessMessage(''), 3000);
     } catch (err) {
       throw new Error(err.message || 'Restore failed.');
@@ -224,12 +208,17 @@ export default function BackupRestoreView() {
 
   const handleDelete = async (backupId) => {
     try {
+      setDeletingId(backupId);
+      setError('');
+      setSuccessMessage('');
       await backupService.deleteBackup(backupId);
-      const response = await backupService.listBackups();
-      setBackups(response.data || []);
+      await refreshBackups();
       setDeleteConfirm(null);
+      setSuccessMessage('Backup deleted successfully.');
     } catch (err) {
       setError(err.message || 'Failed to delete backup.');
+    } finally {
+      setDeletingId('');
     }
   };
 
@@ -273,6 +262,13 @@ export default function BackupRestoreView() {
         )}
       </div>
 
+      <div className={`mb-4 flex flex-wrap items-center gap-2 rounded-lg border px-4 py-3 text-xs ${canManageBackups ? 'border-blue-100 bg-blue-50/70' : 'border-amber-200 bg-amber-50'}`}>
+        <ShieldCheck className={`h-4 w-4 ${canManageBackups ? 'text-blue-700' : 'text-amber-700'}`} aria-hidden="true" />
+        <span className="font-bold text-slate-800">Active role: {user?.role === 'admin' ? 'Administrator' : user?.role || 'Unknown'}</span>
+        <span className="text-slate-400" aria-hidden="true">·</span>
+        <span className={`font-semibold ${canManageBackups ? 'text-blue-800' : 'text-amber-800'}`}>{canManageBackups ? 'settings.manage enabled' : 'settings.manage permission required'}</span>
+      </div>
+
       <div className="grid gap-4 xl:grid-cols-3">
         <ActionCard Icon={CloudUpload} title="Create Backup" description="Create a new backup of your system data." tone="blue">
           <div className="mt-4 space-y-3 text-[10px] text-slate-600">
@@ -285,15 +281,18 @@ export default function BackupRestoreView() {
               </strong>
             </div>
             {lastBackup && <p><b>Size:</b> {formatSize(lastBackup.size)}</p>}
-            <div className="space-y-2 pt-2">
-              <Toggle label="Compress" value={compressed} onChange={() => setCompressed(!compressed)} />
-              <Toggle label="Encrypt" value={encrypted} onChange={() => setEncrypted(!encrypted)} />
-            </div>
+            <label className="block text-[10px] font-bold text-slate-700">
+              Retention period
+              <select value={retentionDays} onChange={(event) => setRetentionDays(Number(event.target.value))} disabled={!canManageBackups || creating} className={selectClass}>
+                {[7, 14, 30, 60, 90].map((days) => <option key={days} value={days}>{days} days</option>)}
+              </select>
+            </label>
+            <p className="rounded-md border border-amber-100 bg-amber-50 px-2.5 py-2 text-[9px] leading-4 text-amber-900">This installation stores uncompressed, unencrypted database dumps. Restrict access to the server backup folder.</p>
             <button
               type="button"
               onClick={handleCreateBackup}
-              disabled={creating}
-              className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-blue-600 text-[10px] font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              disabled={creating || !canManageBackups}
+              className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-blue-700 text-sm font-bold text-white hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {creating && <Loader className="h-3.5 w-3.5 animate-spin" />}
               <Upload className="h-3.5 w-3.5" />
@@ -328,8 +327,8 @@ export default function BackupRestoreView() {
             <p className="text-[9px]">
               <b>⚠️ Warning:</b> Restoring will overwrite current data. This action cannot be undone.
             </p>
-            <select value={selectedBackupId} onChange={(event) => setSelectedBackupId(event.target.value)} className={selectClass}>
-              <option>Select a backup to restore</option>
+            <select value={selectedBackupId} onChange={(event) => setSelectedBackupId(event.target.value)} disabled={!canManageBackups || loading} className={selectClass}>
+              <option value="">Select a backup to restore</option>
               {backups
                 .filter((b) => b.isRestorable)
                 .map((b) => (
@@ -340,7 +339,7 @@ export default function BackupRestoreView() {
             </select>
             <button
               type="button"
-              disabled={!selectedBackupId}
+              disabled={!selectedBackupId || !canManageBackups || loading}
               onClick={() => setRestoreBackup(backups.find((backup) => backup._id === selectedBackupId))}
               className="flex h-8 w-full items-center justify-center gap-2 rounded-md border border-violet-300 text-[10px] font-bold text-violet-700 hover:bg-violet-50 disabled:opacity-50"
             >
@@ -358,8 +357,8 @@ export default function BackupRestoreView() {
             <h2 className="text-xs font-extrabold text-slate-800">Recent Backups</h2>
             <p className="mt-1 text-[9px] text-slate-500">List of the most recent system backups.</p>
           </div>
-          <button type="button" onClick={() => window.location.reload()} className="text-[10px] font-bold text-blue-600 hover:text-blue-800">
-            Refresh
+          <button type="button" onClick={() => void refreshBackups()} disabled={loading} className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-50">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />Refresh
           </button>
         </div>
 
@@ -390,9 +389,9 @@ export default function BackupRestoreView() {
                     <td className="whitespace-nowrap px-2 py-2 text-slate-600">{formatDate(backup.createdAt)}</td>
                     <td className="px-2 py-2 text-slate-600">{formatSize(backup.size)}</td>
                     <td className="px-2 py-2">
-                      <span className="flex w-fit items-center gap-1 rounded bg-emerald-50 px-1.5 py-1 font-bold text-emerald-700">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Success
+                      <span className={`flex w-fit items-center gap-1 rounded px-1.5 py-1 font-bold ${backup.isRestorable ? 'bg-emerald-50 text-emerald-700' : backup.verificationStatus === 'PENDING' ? 'bg-amber-50 text-amber-800' : 'bg-rose-50 text-rose-700'}`}>
+                        {backup.isRestorable ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+                        {backup.isRestorable ? 'Restorable' : backup.verificationStatus === 'PENDING' ? 'Pending' : 'Unavailable'}
                       </span>
                     </td>
                     <td className="px-2 py-2">
@@ -409,13 +408,14 @@ export default function BackupRestoreView() {
                       </span>
                     </td>
                     <td className="px-2 py-2 space-x-1 flex">
-                      {backup.verificationStatus === 'PENDING' && (
+                      {backup.verificationStatus !== 'VERIFIED' && (
                         <button
                           type="button"
                           onClick={() => handleVerify(backup._id)}
-                          disabled={verifying === backup._id}
-                          className="text-blue-600 hover:text-blue-800 disabled:opacity-50"
-                          title="Verify backup"
+                          disabled={verifying === backup._id || !canManageBackups}
+                          className="rounded p-1 text-blue-600 hover:bg-blue-50 hover:text-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          title={backup.verificationStatus === 'PENDING' ? 'Verify backup' : 'Retry verification'}
+                          aria-label={`${backup.verificationStatus === 'PENDING' ? 'Verify' : 'Retry verification for'} ${backup.backupName}`}
                         >
                           {verifying === backup._id ? <Loader className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                         </button>
@@ -424,8 +424,10 @@ export default function BackupRestoreView() {
                         <button
                           type="button"
                           onClick={() => setRestoreBackup(backup)}
-                          className="text-amber-600 hover:text-amber-800"
+                          disabled={!canManageBackups}
+                          className="rounded p-1 text-amber-600 hover:bg-amber-50 hover:text-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
                           title="Restore backup"
+                          aria-label={`Restore ${backup.backupName}`}
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                         </button>
@@ -433,8 +435,10 @@ export default function BackupRestoreView() {
                       <button
                         type="button"
                         onClick={() => setDeleteConfirm(backup._id)}
-                        className="text-rose-500 hover:text-rose-700"
+                        disabled={!canManageBackups || deletingId === backup._id}
+                        className="rounded p-1 text-rose-500 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
                         title="Delete backup"
+                        aria-label={`Delete ${backup.backupName}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -456,7 +460,7 @@ export default function BackupRestoreView() {
       </div>
 
       {/* Restore Modal */}
-      {restoreBackup && <RestoreModal backup={restoreBackup} onClose={() => setRestoreBackup(null)} onRestore={handleRestore} />}
+      {restoreBackup && <RestoreModal backup={restoreBackup} canRestore={canManageBackups} onClose={() => setRestoreBackup(null)} onRestore={handleRestore} />}
 
       {/* Delete Confirmation Modal */}
       {deleteConfirm && (
@@ -468,18 +472,20 @@ export default function BackupRestoreView() {
               <button
                 type="button"
                 onClick={() => setDeleteConfirm(null)}
-                className="flex-1 rounded-md border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                disabled={deletingId === deleteConfirm}
+                className="flex-1 rounded-md border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  handleDelete(deleteConfirm);
+                  void handleDelete(deleteConfirm);
                 }}
-                className="flex-1 rounded-md bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700"
+                disabled={deletingId === deleteConfirm || !canManageBackups}
+                className="flex-1 rounded-md bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:cursor-wait disabled:opacity-50"
               >
-                Delete
+                {deletingId === deleteConfirm ? 'Deleting...' : 'Delete'}
               </button>
             </div>
           </div>
