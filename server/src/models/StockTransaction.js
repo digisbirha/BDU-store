@@ -16,6 +16,15 @@ const stockTransactionSchema = new mongoose.Schema(
       ref: 'Item',
       required: true
     },
+    requestItem: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'RequestItem',
+    },
+    issuanceKey: { type: String, trim: true },
+    issuancePayloadHash: { type: String, trim: true },
+    clerkVerifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    clerkVerifiedAt: Date,
+    clerkNotes: { type: String, trim: true, maxlength: 500 },
     itemType: {
       type: String,
       enum: ['consumable', 'non_consumable'],
@@ -35,6 +44,8 @@ const stockTransactionSchema = new mongoose.Schema(
       required: true,
       min: 1
     },
+    unavailableQuantity: { type: Number, min: 0, default: 0 },
+    remarks: { type: String, trim: true, maxlength: 500 },
     quantityDelta: {
       type: Number,
       required: false,
@@ -70,6 +81,19 @@ const stockTransactionSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+stockTransactionSchema.index(
+  { reference: 1, issuanceKey: 1, requestItem: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      referenceModel: 'MaterialRequest',
+      issuanceKey: { $type: 'string' },
+      requestItem: { $type: 'objectId' },
+    },
+  },
+);
+stockTransactionSchema.index({ reference: 1, referenceModel: 1, requestItem: 1, transactionDate: -1 });
 
 stockTransactionSchema.pre('validate', async function validateReconciliation() {
   this.transactionType = normalizeTransactionType(this.transactionType);

@@ -16,8 +16,10 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import AnimatedCounter from '../components/AnimatedCounter';
 import SharedHeader from '../components/SharedHeader';
 import api from '../services/api';
+import supportService from '../services/supportService';
 import { useLanguage } from '../hooks/useLanguage';
 import bduLogo from '../assets/logo.png';
 import teamPhoto from '../assets/digis.jpg';
@@ -79,11 +81,11 @@ const AboutPage = () => {
     setTeamMessageSending(true);
     setTeamMessageStatus({ type: '', text: '', reference: '' });
     try {
-      const response = await api.post('/support', { ...teamMessage, source: 'Contact', priority: 'Normal' });
+      const response = await supportService.createTicket({ ...teamMessage, priority: 'Normal' });
       setTeamMessageStatus({
         type: 'success',
-        text: response.data?.message || 'Your message was delivered to the BDU Smart Store support queue.',
-        reference: response.data?.data?.id || '',
+        text: 'Your message was saved to the BDU Smart Store support queue.',
+        reference: response.data?.data?.referenceId || '',
       });
       setTeamMessage({ name: '', email: '', subject: '', message: '' });
     } catch (error) {
@@ -148,39 +150,37 @@ const AboutPage = () => {
       <SharedHeader />
 
       {/* About Hero Section */}
-      <section id="about" className="py-20 bg-white">
+      <section id="about" className="relative overflow-hidden border-b border-slate-200 bg-[#f3f7fb] py-14 sm:py-20 lg:py-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[1fr_0.95fr] lg:gap-14">
             {/* Left Content */}
             <div className="space-y-6">
-              <p className="text-blue-600 font-semibold uppercase text-sm tracking-wide">About Us</p>
-              <h1 className="text-4xl lg:text-5xl font-bold text-gray-900">
-                Empowering University <br />
-                Store Operations with <br />
-                <span className="text-blue-600">Smart Technology</span>
+              <p className="inline-flex items-center gap-2 rounded-full border border-blue-200 bg-white px-3 py-1.5 text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a] shadow-sm">
+                <Sparkles size={14} aria-hidden="true" /> About BDU Smart Store
+              </p>
+              <h1 className="max-w-2xl text-4xl font-black leading-[1.06] text-[#082c4d] sm:text-5xl lg:text-6xl">
+                A smarter way to run university stores.
               </h1>
-              <p className="text-gray-600 text-lg leading-relaxed">
+              <p className="max-w-2xl text-base leading-7 text-slate-600 sm:text-lg sm:leading-8">
                 The BDU Smart Store Management System is designed to digitize and automate store operations at Bahir Dar University. Our goal is to improve efficiency, accountability, transparency, and resource management across all store activities.
               </p>
-              <div className="space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <span className="text-blue-600 font-bold">✓</span>
-                  </div>
-                  <span className="text-gray-700">Trusted by Bahir Dar University</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
-                    <span className="text-blue-600 font-bold">📅</span>
-                  </div>
-                  <span className="text-gray-700">Established for a Smarter Tomorrow</span>
-                </div>
+              <div className="flex flex-wrap gap-3 pt-1">
+                <Link to="/features" className="inline-flex items-center justify-center rounded-lg bg-[#003366] px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-950/15 transition hover:bg-[#0b4f8a]">
+                  Explore the system <span className="ml-2" aria-hidden="true">→</span>
+                </Link>
+                <Link to="/contact" className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-bold text-[#082c4d] transition hover:border-blue-300 hover:bg-blue-50">
+                  Contact the team
+                </Link>
+              </div>
+              <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-200 pt-5 text-sm font-semibold text-slate-600">
+                <span className="inline-flex items-center gap-2"><ShieldCheck size={16} className="text-emerald-600" /> Built for university operations</span>
+                <span className="inline-flex items-center gap-2"><CheckCircle2 size={16} className="text-[#0b4f8a]" /> Accountable workflows</span>
               </div>
             </div>
 
             {/* Right - Smart video overview */}
             <div className="relative">
-              <div className="relative h-80 overflow-hidden rounded-[26px] bg-gradient-to-br from-[#0e5ae0] to-[#62c7e8] shadow-xl shadow-blue-200/70">
+              <div className="relative h-80 overflow-hidden rounded-2xl border border-white bg-[#0b3156] shadow-2xl shadow-blue-950/20 sm:h-[26rem]">
                 <img
                   src="https://img.youtube.com/vi/Dfk9YsbCX6E/maxresdefault.jpg"
                   alt="Bahir Dar University campus overview"
@@ -235,7 +235,7 @@ const AboutPage = () => {
                 </div>
               )}
 
-              <div className="mt-5 rounded-2xl border border-blue-100 bg-[#f5fbff] p-4 shadow-sm">
+                <div className="mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-lg shadow-blue-950/5 sm:p-5">
                 <div className="mb-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-blue-700">
                     <Sparkles size={14} />
@@ -334,38 +334,43 @@ const AboutPage = () => {
       )}
 
       {/* Mission, Vision, Values */}
-      <section className="py-16">
+      <section className="border-t border-slate-100 bg-white py-16 sm:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="mb-9 max-w-2xl">
+            <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a]">Our foundation</p>
+            <h2 className="mt-2 text-3xl font-black leading-tight text-[#082c4d] sm:text-4xl">Clear principles. Better service.</h2>
+            <p className="mt-3 leading-7 text-slate-600">A dependable store operation starts with a shared purpose, a practical vision, and values people can see in every decision.</p>
+          </div>
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
             {/* Mission */}
-            <div className="bg-gray-50 p-8 rounded-lg border-l-4 border-blue-600">
-              <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center mb-4">
-                <span className="text-blue-600 text-2xl">🎯</span>
+            <div className="rounded-xl border border-slate-200 bg-[#f7fafc] p-7 transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5">
+              <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
+                <CheckCircle2 size={22} />
               </div>
-              <h3 className="text-xl font-bold text-gray-900 mb-3">Our Mission</h3>
-              <p className="text-gray-600">
+              <h3 className="mb-3 text-xl font-extrabold text-[#082c4d]">Our Mission</h3>
+              <p className="leading-7 text-slate-600">
                 To deliver smart, reliable, and efficient store management solutions that support the university's goals and operations.
               </p>
             </div>
 
             {/* Vision */}
-            <div className="bg-gray-50 p-8 rounded-lg border-l-4 border-blue-500">
-              <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center mb-4">
-                <span className="text-blue-600 text-2xl">👁️</span>
+            <div className="rounded-xl border border-slate-200 bg-[#f7fafc] p-7 transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5">
+              <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-lg bg-cyan-100 text-cyan-800">
+                <Activity size={22} />
               </div>
-              <h3 className="text-xl font-bold text-gray-900 mb-3">Our Vision</h3>
-              <p className="text-gray-600">
+              <h3 className="mb-3 text-xl font-extrabold text-[#082c4d]">Our Vision</h3>
+              <p className="leading-7 text-slate-600">
                 To be a leading model for digital transformation in university store management across Ethiopia.
               </p>
             </div>
 
             {/* Values */}
-            <div className="bg-gray-50 p-8 rounded-lg border-l-4 border-blue-400">
-              <div className="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center mb-4">
-                <span className="text-blue-600 text-2xl">💎</span>
+            <div className="rounded-xl border border-slate-200 bg-[#f7fafc] p-7 transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5">
+              <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                <ShieldCheck size={22} />
               </div>
-              <h3 className="text-xl font-bold text-gray-900 mb-3">Our Values</h3>
-              <ul className="space-y-2 text-gray-600 text-sm">
+              <h3 className="mb-3 text-xl font-extrabold text-[#082c4d]">Our Values</h3>
+              <ul className="space-y-2 text-sm text-slate-600">
                 <li className="flex items-center gap-2">
                   <span className="text-blue-600">✓</span> Transparency
                 </li>
@@ -388,56 +393,61 @@ const AboutPage = () => {
       </section>
 
       {/* Why Choose Us */}
-      <section className="py-16 bg-gray-50">
+      <section className="border-y border-slate-200 bg-[#f3f7fb] py-16 sm:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
             {/* Left - Content */}
             <div className="space-y-6">
-              <p className="text-blue-600 font-semibold uppercase text-sm tracking-wide">Why Choose Us</p>
-              <h2 className="text-4xl font-bold text-gray-900">
-                Built for Efficiency. <br />
-                Designed for People.
+              <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a]">Why BDU Smart Store</p>
+              <h2 className="text-3xl font-black leading-tight text-[#082c4d] sm:text-4xl">
+                Built for clarity. <br />
+                Designed for people.
               </h2>
-              <p className="text-gray-600 text-lg">
+              <p className="text-base leading-7 text-slate-600 sm:text-lg">
                 We combine role-based access, real-time data, and automation to simplify complex store processes and empower every user.
               </p>
-              <Link to="/features" className="inline-block bg-blue-600 text-white px-8 py-3 rounded-lg hover:bg-blue-700 transition font-semibold">
-                Explore Features →
+              <Link to="/features" className="inline-flex items-center rounded-lg bg-[#003366] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b4f8a]">
+                Explore features <span className="ml-2" aria-hidden="true">→</span>
               </Link>
             </div>
 
             {/* Right - Features Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
               {[
-                { icon: '🔐', title: 'Role-Based Access', desc: 'Secure and tailored access for every user role.' },
-                { icon: '⚡', title: 'Real-Time Tracking', desc: 'Live updates on stock, inventory, and transactions.' },
-                { icon: '📊', title: 'Smart Reports', desc: 'Powerful insights for better decision making.' },
-                { icon: '🎯', title: 'Easy to Use', desc: 'Modern interface designed for everyone.' }
-              ].map((feature, idx) => (
-                <div key={idx} className="bg-white p-6 rounded-lg border border-gray-200 hover:shadow-lg transition">
-                  <div className="text-3xl mb-3">{feature.icon}</div>
-                  <h4 className="font-semibold text-gray-900 mb-2">{feature.title}</h4>
-                  <p className="text-gray-600 text-sm">{feature.desc}</p>
+                { icon: ShieldCheck, title: 'Role-Based Access', desc: 'Secure and tailored access for every user role.' },
+                { icon: Activity, title: 'Real-Time Tracking', desc: 'Live updates on stock, inventory, and transactions.' },
+                { icon: BrainCircuit, title: 'Smart Reports', desc: 'Powerful insights for better decision making.' },
+                { icon: Sparkles, title: 'Easy to Use', desc: 'Modern interface designed for everyone.' }
+              ].map((feature) => {
+                const FeatureIcon = feature.icon;
+                return (
+                <div key={feature.title} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5">
+                  <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-[#0b4f8a]"><FeatureIcon size={20} /></div>
+                  <h4 className="mb-2 font-extrabold text-[#082c4d]">{feature.title}</h4>
+                  <p className="text-sm leading-6 text-slate-600">{feature.desc}</p>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
       </section>
 
       {/* Statistics */}
-      <section className="py-16 bg-blue-950 text-white">
+      <section className="bg-[#082c4d] py-14 text-white sm:py-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
+          <div className="grid grid-cols-2 gap-7 md:grid-cols-4 md:gap-8">
             {[
-              { number: '6', label: 'Workflow Actors' },
-              { number: '6', label: 'Operational Stages' },
+              { number: 6, label: 'Workflow Actors' },
+              { number: 6, label: 'Operational Stages' },
               { number: 'RBAC', label: 'Server-side permissions' },
               { number: systemStatus === 'connected' ? 'LIVE' : '—', label: systemStatus === 'connected' ? 'API connection' : 'API status' }
             ].map((stat, idx) => (
-              <div key={idx}>
-                <div className="text-4xl md:text-5xl font-bold text-blue-400 mb-2">{stat.number}</div>
-                <p className="text-blue-200">{stat.label}</p>
+              <div key={idx} className="border-l border-white/15 pl-4 text-left first:border-l-0 first:pl-0 md:pl-6">
+                <div className="mb-2 text-3xl font-black text-[#f0d778] sm:text-4xl">
+                  {typeof stat.number === 'number' ? <AnimatedCounter value={stat.number} /> : stat.number}
+                </div>
+                <p className="text-xs font-semibold leading-5 text-blue-100 sm:text-sm">{stat.label}</p>
               </div>
             ))}
           </div>
@@ -445,24 +455,23 @@ const AboutPage = () => {
       </section>
 
       {/* Team Section */}
-      <section className="py-16">
+      <section className="bg-white py-16 sm:py-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
             {/* Left - Content */}
             <div className="space-y-6">
-              <p className="text-blue-600 font-semibold uppercase text-sm tracking-wide">Our Team</p>
-              <h2 className="text-4xl font-bold text-gray-900">
-                A Dedicated Team <br />
-                Behind a <span className="text-blue-600">Smarter System</span>
+              <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#0b4f8a]">Our Team</p>
+              <h2 className="text-3xl font-black leading-tight text-[#082c4d] sm:text-4xl">
+                People behind a <span className="text-[#0b4f8a]">smarter system.</span>
               </h2>
-              <p className="text-gray-600 text-lg">
+              <p className="text-base leading-7 text-slate-600 sm:text-lg">
                 Our team of developers, architects, and project staff work together to deliver a reliable and innovative solution for Bahir Dar University.
               </p>
               <button
                 type="button"
                 onClick={() => setTeamExpanded((expanded) => !expanded)}
                 aria-expanded={teamExpanded}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-8 py-3 font-semibold text-white transition hover:bg-blue-700"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#003366] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#0b4f8a]"
               >
                 {teamExpanded ? 'Hide Team Details' : 'Meet The Team'}
                 <span aria-hidden="true">{teamExpanded ? '↑' : '→'}</span>
@@ -470,7 +479,7 @@ const AboutPage = () => {
             </div>
 
             {/* Right - Team Photo */}
-            <div className="h-80 overflow-hidden rounded-xl border-2 border-blue-200 bg-[#003366] p-2 shadow-lg shadow-[#003366]/15">
+            <div className="h-80 overflow-hidden rounded-2xl border border-slate-200 bg-[#082c4d] p-2 shadow-xl shadow-blue-950/10">
               <img
                 src={teamPhoto}
                 alt="BDU Smart Store team member"

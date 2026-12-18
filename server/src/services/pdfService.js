@@ -2,16 +2,115 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { fileURLToPath } from 'url';
+import QRCode from 'qrcode';
 import Item from '../models/Item.js';
 
 const uploadDir = fileURLToPath(new URL('../../uploads/', import.meta.url));
 const issueSlipDirectory = path.join(uploadDir, 'issue-slips');
+const requestPrintDirectory = path.join(uploadDir, 'request-pick-lists');
+const universityLogoPath = fileURLToPath(new URL('../../../frontend/src/assets/logo.png', import.meta.url));
 
 if (!fs.existsSync(issueSlipDirectory)) {
   fs.mkdirSync(issueSlipDirectory, { recursive: true });
 }
 
+if (!fs.existsSync(requestPrintDirectory)) {
+  fs.mkdirSync(requestPrintDirectory, { recursive: true });
+}
+
 const formatNumber = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+export const generateRequestPickListPDF = async ({ request, clerk }) => {
+  if (!request?._id || !request.requestCode) throw new Error('A valid material request is required to generate its pick list.');
+
+  const fileName = `${request._id.toString()}-request-pick-list.pdf`;
+  const filePath = path.join(requestPrintDirectory, fileName);
+  const pdf = new PDFDocument({ size: 'A4', margin: 40 });
+  const stream = fs.createWriteStream(filePath);
+  const rows = Array.isArray(request.items) ? request.items : [];
+  const generatedAt = new Date();
+  const headApprover = request.headApprovedBy || request.responsibleHead;
+  const headApproval = request.approvalTrail?.find((entry) => entry.role === 'head' || entry.approver?.role === 'head');
+  const headName = headApprover?.name || headApproval?.approver?.name || 'Department Head';
+  const headApprovalDate = request.headApprovedAt || headApproval?.approvalDate;
+  const qrCode = await QRCode.toBuffer(JSON.stringify({ requestId: request._id.toString(), requestCode: request.requestCode }), { type: 'png', width: 150, margin: 1 });
+
+  await new Promise((resolve, reject) => {
+    pdf.on('error', reject);
+    stream.on('error', reject);
+    stream.on('finish', resolve);
+    pdf.pipe(stream);
+    if (fs.existsSync(universityLogoPath)) pdf.image(universityLogoPath, 40, 35, { fit: [58, 58] });
+    pdf.fontSize(10).text('BAHIR DAR UNIVERSITY', 110, 39, { width: 400, align: 'center' });
+    pdf.fontSize(15).text('AUTHORIZED MATERIAL REQUEST FORM', 110, 56, { width: 400, align: 'center' });
+    pdf.fontSize(10).text('STORE ISSUE / PICK LIST', 110, 78, { width: 400, align: 'center' });
+    pdf.y = 110;
+    pdf.fontSize(9)
+      .text(`Request number: ${request.requestCode}`)
+      .text(`Request date: ${request.requestDate ? new Date(request.requestDate).toLocaleDateString() : new Date(request.createdAt || generatedAt).toLocaleDateString()}`)
+      .text(`Requester: ${request.requester?.name || 'Not recorded'}`)
+      .text(`Department: ${request.department}`)
+      .text(`Required date: ${request.requiredDate ? new Date(request.requiredDate).toLocaleDateString() : 'Not specified'}`)
+      .text(`Clerk: ${clerk?.name || 'Clerk'}`)
+      .text(`Printing date: ${generatedAt.toLocaleString()}`);
+    if (request.purpose || request.justification) {
+      pdf.moveDown(0.5).text(`Purpose / justification: ${request.purpose || request.justification}`, { width: 510 });
+    }
+
+    pdf.moveDown(0.5)
+      .fontSize(9)
+      .text(`Department Head approval: ${headName} · ${headApprovalDate ? new Date(headApprovalDate).toLocaleString() : 'Approved'}`)
+      .text(`Head comments: ${request.headApprovalComments || headApproval?.comments || 'None'}`, { width: 510 })
+      .text(`Property Admin authorization: ${request.authorizedBy?.name || 'Property Admin'} · ${request.authorizedAt ? new Date(request.authorizedAt).toLocaleString() : 'Authorized'}`)
+      .text(`Authorization comments: ${request.authorizationComments || 'None'}`, { width: 510 });
+
+    pdf.moveDown().fontSize(9).text('Item', 40, undefined, { continued: true, width: 220 })
+      .text('Code', { continued: true, width: 90 })
+      .text('Unit', { continued: true, width: 70 })
+      .text('Approved quantity', { align: 'right' });
+    pdf.moveTo(40, pdf.y + 4).lineTo(555, pdf.y + 4).stroke();
+    pdf.moveDown(0.6);
+    rows.forEach((line) => {
+      const item = line.item || {};
+      pdf.fontSize(9).text(item.name || 'Material', 40, undefined, { continued: true, width: 220 })
+        .text(item.code || '-', { continued: true, width: 90 })
+        .text(item.unit || '-', { continued: true, width: 70 })
+        .text(String(line.approvedQuantity ?? line.requestedQuantity ?? 0), { align: 'right' });
+      pdf.moveDown(0.35);
+    });
+
+    if (pdf.y > 650) pdf.addPage();
+    pdf.moveDown();
+    const signatureY = pdf.y + 8;
+    const signatureLines = [
+      `Department Head signature: ${headName} __________________________`,
+      `Property Admin signature: ${request.authorizedBy?.name || 'Authorized Property Admin'} __________________`,
+      `Clerk signature: ${clerk?.name || 'Clerk'} __________________________`,
+      'Storekeeper signature: ______________________________    Date: ______________',
+      'Requester signature: ________________________________    Date: ______________',
+    ];
+    signatureLines.forEach((line, index) => pdf.fontSize(8).text(line, 40, signatureY + index * 18, { width: 420 }));
+    pdf.image(qrCode, 480, signatureY + 3, { width: 64, height: 64 });
+    pdf.fontSize(7).text('Scan to identify request', 470, signatureY + 69, { width: 84, align: 'center' });
+    pdf.y = signatureY + 105;
+    pdf.end();
+  });
+
+  return {
+    filePath,
+    fileName,
+    fileType: 'application/pdf',
+    fileSize: fs.statSync(filePath).size,
+    metadata: {
+      type: 'request_pick_list',
+      format: 'bdu_request_pick_list_v1',
+      requestId: request._id,
+      requestCode: request.requestCode,
+      preparedBy: clerk?._id || null,
+      preparedAt: generatedAt.toISOString(),
+    },
+  };
+};
 
 export const generateIssueSlapPDF = async ({ transaction, request, requester, storekeeper, clerk, assetRecords = [] }) => {
   if (!transaction || !request) throw new Error('A valid transaction and request are required to generate the issue slip.');
@@ -156,4 +255,4 @@ export const generateIssueSlapPDF = async ({ transaction, request, requester, st
   };
 };
 
-export default { generateIssueSlapPDF };
+export default { generateIssueSlapPDF, generateRequestPickListPDF };

@@ -32,7 +32,14 @@ export const getInventory = async (req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
     const paged = Object.keys(req.query).length > 0;
     const catalogMode = req.query.includeCatalog === 'true';
-    const itemFilter = { isActive: true, ...(catalogMode ? {} : { materialType: 'consumable' }) };
+    const catalogFixtureFilter = [
+      { name: { $regex: /^(security-|debug-)/i } },
+      { code: { $regex: /^(security-|debug-)/i } },
+    ];
+    const itemFilter = {
+      isActive: true,
+      ...(catalogMode ? { $nor: catalogFixtureFilter } : { materialType: 'consumable' }),
+    };
     const search = req.query.search?.trim();
     if (search) itemFilter.$or = [{ name: { $regex: search, $options: 'i' } }, { code: { $regex: search, $options: 'i' } }];
     const sort = req.query.sort === 'code' ? { code: 1 } : { name: 1 };

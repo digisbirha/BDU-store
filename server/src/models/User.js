@@ -3,6 +3,56 @@ import bcryptjs from 'bcryptjs';
 import { PERMISSIONS, ROLES } from '../config/roles.js';
 import { USER_STATUSES } from '../constants/statuses.js';
 import { DEPARTMENTS } from '../../../shared/departments.js';
+import { ETHIOPIAN_PHONE_ERROR_MESSAGE, isValidEthiopianPhone } from '../../../shared/ethiopianPhone.js';
+
+const actorProfileSchema = new mongoose.Schema({
+  collegeOrFaculty: { type: String, trim: true, maxlength: 160 },
+  officeBuildingAndRoom: { type: String, trim: true, maxlength: 160 },
+  jobTitle: { type: String, trim: true, maxlength: 120 },
+  defaultDeliveryStore: { type: String, trim: true, maxlength: 120 },
+  managedDepartment: { type: String, enum: [...DEPARTMENTS, ''], default: '' },
+  actingHeadDelegateId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  approvalSignatureLabel: { type: String, trim: true, maxlength: 160 },
+  autoNotifyUrgentRequests: { type: Boolean },
+  propertyUnitName: { type: String, trim: true, maxlength: 160 },
+  authorizationScope: { type: String, trim: true, maxlength: 300 },
+  authorizationCodeOrStamp: { type: String, trim: true, maxlength: 120 },
+  managedStores: { type: [{ type: String, trim: true, maxlength: 120 }], default: undefined },
+  escalationAlertEnabled: { type: Boolean },
+  issuanceDeskCode: { type: String, trim: true, maxlength: 80 },
+  officeLocation: { type: String, trim: true, maxlength: 160 },
+  clerkBadgeOrCode: { type: String, trim: true, maxlength: 120 },
+  defaultFormHeaderInfo: { type: String, trim: true, maxlength: 500 },
+  printPaperPreference: { type: String, enum: ['A4', 'A3', 'Letter'] },
+  requireExplicitPrintConfirmation: { type: Boolean },
+  assignedStoreName: { type: String, trim: true, maxlength: 160 },
+  warehouseCode: { type: String, trim: true, maxlength: 80 },
+  storekeeperStampOrSignOff: { type: String, trim: true, maxlength: 120 },
+  authorizedItemCategories: { type: [{ type: String, trim: true, maxlength: 120 }], default: undefined },
+  lowStockAlertThresholdEnabled: { type: Boolean },
+}, { _id: false, strict: 'throw' });
+
+const notificationPreferencesSchema = new mongoose.Schema({
+  inApp: { type: Boolean, default: true },
+  email: { type: Boolean, default: false },
+  sms: { type: Boolean, default: false },
+  weeklyDigest: { type: Boolean, default: true },
+  profileVisible: { type: Boolean, default: true },
+  telegramChatId: { type: String, trim: true, maxlength: 120, default: '' },
+}, { _id: false });
+
+const requesterProfileSchema = new mongoose.Schema({
+  username: { type: String, trim: true, maxlength: 80, default: '' },
+  alternateEmail: { type: String, trim: true, lowercase: true, maxlength: 254, default: '' },
+  birthDate: { type: Date, default: null },
+  gender: { type: String, enum: ['', 'Female', 'Male', 'Other'], default: '' },
+  language: { type: String, enum: ['English', 'Amharic'], default: 'English' },
+}, { _id: false, strict: 'throw' });
+
+const securityMetaSchema = new mongoose.Schema({
+  lastLoginAt: Date,
+  passwordUpdatedAt: Date,
+}, { _id: false });
 
 const userSchema = new mongoose.Schema(
   {
@@ -22,11 +72,41 @@ const userSchema = new mongoose.Schema(
       type: String,
       trim: true,
       maxlength: 40,
-      default: ''
+      default: '',
+      validate: {
+        validator: (value) => !value || isValidEthiopianPhone(value),
+        message: ETHIOPIAN_PHONE_ERROR_MESSAGE,
+      },
     },
     profilePhoto: {
       type: String,
       default: ''
+    },
+    campus: {
+      type: String,
+      trim: true,
+      maxlength: 120,
+      default: ''
+    },
+    isProfileCompleted: {
+      type: Boolean,
+      default: false
+    },
+    notificationPreferences: {
+      type: notificationPreferencesSchema,
+      default: () => ({})
+    },
+    requesterProfile: {
+      type: requesterProfileSchema,
+      default: () => ({})
+    },
+    securityMeta: {
+      type: securityMetaSchema,
+      default: () => ({})
+    },
+    actorProfile: {
+      type: actorProfileSchema,
+      default: () => ({})
     },
     password: {
       type: String,

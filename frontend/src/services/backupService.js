@@ -7,8 +7,8 @@ export const backupService = {
     try {
       const response = await api.post(`${API_URL}`, {
         backupType: options.backupType || 'MANUAL',
-        compressed: options.compressed ?? true,
-        encrypted: options.encrypted ?? true,
+        compressed: options.compressed ?? false,
+        encrypted: options.encrypted ?? false,
         retentionDays: options.retentionDays || 30,
       });
       return response.data;

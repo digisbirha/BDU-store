@@ -5,6 +5,7 @@ import Inventory from '../models/Inventory.js';
 import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
 import Asset from '../models/Asset.js';
+import Category from '../models/Category.js';
 import RequestItem from '../models/RequestItem.js';
 import LostAssetCase from '../models/LostAssetCase.js';
 import Item from '../models/Item.js';
@@ -19,6 +20,7 @@ const dateFilter = (query, field) => {
 };
 
 const departmentFilter = (department) => department ? { department } : {};
+const escapeRegex = (value) => value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export const getStockStatus = async (req, res, next) => {
   try {
@@ -57,12 +59,19 @@ export const getAuditLog = async (req, res, next) => {
     const filter = { ...dateFilter(req.query, 'createdAt') };
     if (user) filter.actor = user;
     if (role) filter.actorRole = role;
-    if (module) filter.$and = [{ $or: [{ module }, { entity: new RegExp(module, 'i') }, { action: new RegExp(module, 'i') }] }];
-    if (action) filter.action = new RegExp(action, 'i');
+    if (module) {
+      const modulePattern = new RegExp(escapeRegex(module), 'i');
+      filter.$and = [{ $or: [{ module: modulePattern }, { entity: modulePattern }, { action: modulePattern }] }];
+    }
+    if (action) filter.action = new RegExp(escapeRegex(action), 'i');
     if (severity) filter.severity = severity;
-    if (search) filter.$and = [...(filter.$and || []), { $or: [{ action: new RegExp(search, 'i') }, { entity: new RegExp(search, 'i') }, { description: new RegExp(search, 'i') }, { actorDepartment: new RegExp(search, 'i') }] }];
+    if (search) {
+      const searchPattern = new RegExp(escapeRegex(search), 'i');
+      const matchingActors = await User.find({ $or: [{ name: searchPattern }, { email: searchPattern }] }).select('_id').lean();
+      filter.$and = [...(filter.$and || []), { $or: [{ action: searchPattern }, { entity: searchPattern }, { module: searchPattern }, { description: searchPattern }, { actorDepartment: searchPattern }, { ipAddress: searchPattern }, { actor: { $in: matchingActors.map((user) => user._id) } }] }];
+    }
     const [logs, total] = await Promise.all([AuditLog.find(filter)
-      .populate('actor', 'name email role department')
+      .populate('actor', 'name email role department permissions isActive status')
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
@@ -91,28 +100,42 @@ export const getDepartmentReport = async (req, res, next) => {
 export const getReportSummary = async (req, res, next) => {
   try {
     const { department, category, item, status } = req.query;
-    if (item && !mongoose.isValidObjectId(item)) return res.status(400).json({ success: false, message: 'item must be a valid identifier.' });
-    if (category && !mongoose.isValidObjectId(category)) return res.status(400).json({ success: false, message: 'category must be a valid identifier.' });
     if (req.user.role === ROLES.HEAD && department && department !== req.user.department) return res.status(403).json({ success: false, message: 'You can only report on your authorized department.' });
     if (req.user.role === ROLES.REQUESTER && department && department !== req.user.department) return res.status(403).json({ success: false, message: 'You can only report on your own requests.' });
     const scopedDepartment = req.user.role === ROLES.HEAD ? req.user.department : req.user.role === ROLES.REQUESTER ? null : department;
     const scopedRequester = req.user.role === ROLES.REQUESTER ? req.user._id : null;
     const itemFilter = {};
-    if (item) itemFilter._id = item;
-    if (category) itemFilter.category = category;
+    if (item) {
+      if (mongoose.isValidObjectId(item)) itemFilter._id = item;
+      else {
+        const itemPattern = new RegExp(escapeRegex(item.trim()), 'i');
+        itemFilter.$or = [{ name: itemPattern }, { code: itemPattern }];
+      }
+    }
+    if (category) {
+      if (mongoose.isValidObjectId(category)) itemFilter.category = category;
+      else {
+        const categoryPattern = new RegExp(escapeRegex(category.trim()), 'i');
+        itemFilter.category = { $in: await Category.find({ name: categoryPattern }).distinct('_id') };
+      }
+    }
     const matchingItemIds = Object.keys(itemFilter).length ? await Item.find(itemFilter).distinct('_id') : null;
     const matchingRequestIds = matchingItemIds ? await RequestItem.find({ item: { $in: matchingItemIds } }).distinct('request') : null;
     const requesterRequestIds = scopedRequester ? await MaterialRequest.find({ requester: scopedRequester }).distinct('_id') : null;
     const requestFilter = { ...dateFilter(req.query, 'requestDate'), ...departmentFilter(scopedDepartment), ...(scopedRequester ? { requester: scopedRequester } : {}), ...(status ? { status } : {}), ...(matchingRequestIds ? { _id: { $in: matchingRequestIds } } : {}) };
     const transactionFilter = { ...dateFilter(req.query, 'transactionDate'), ...departmentFilter(scopedDepartment), ...(matchingItemIds ? { item: { $in: matchingItemIds } } : {}), ...(requesterRequestIds ? { reference: { $in: matchingRequestIds ? matchingRequestIds.filter((id) => requesterRequestIds.some((ownedId) => ownedId.toString() === id.toString())) : requesterRequestIds } } : {}) };
-    const auditFilter = { ...dateFilter(req.query, 'createdAt'), ...(scopedDepartment ? { actorDepartment: scopedDepartment } : {}) };
+    const auditFilter = {
+      ...dateFilter(req.query, 'createdAt'),
+      ...(scopedDepartment ? { actorDepartment: scopedDepartment } : {}),
+      ...(scopedRequester ? { actor: scopedRequester } : {}),
+    };
     const assetFilter = { ...(scopedDepartment ? { department: scopedDepartment } : {}), ...(matchingItemIds ? { item: { $in: matchingItemIds } } : {}), ...(status ? { status } : {}) };
     const lostAssetFilter = { ...dateFilter(req.query, 'reportedAt'), ...(scopedDepartment ? { department: scopedDepartment } : {}), ...(status ? { status } : {}) };
     if (scopedRequester) assetFilter.assignedTo = scopedRequester;
     if (scopedRequester) lostAssetFilter.assignedEmployee = scopedRequester;
 
     const [stock, requests, transactions, assets, lostAssets, activity, monthlyRequests, monthlyTransactions] = await Promise.all([
-      Inventory.find(matchingItemIds ? { item: { $in: matchingItemIds } } : {}).populate('item', 'name code unit materialType category').lean(),
+      Inventory.find(matchingItemIds ? { item: { $in: matchingItemIds } } : {}).populate({ path: 'item', select: 'name code unit materialType category', populate: { path: 'category', select: 'name' } }).lean(),
       MaterialRequest.find(requestFilter).select('requestCode requestTitle department status requestDate items').populate('items', 'requestedQuantity approvedQuantity issuedQuantity').lean(),
       StockTransaction.find(transactionFilter).select('transactionNumber documentNumber item itemType transactionType quantity previousQuantity newQuantity department transactionDate performedBy').populate('item', 'name code unit').populate('performedBy', 'name role').lean(),
       Asset.find(assetFilter).select('assetTag item status condition department assignedTo request').populate('item', 'name code').lean(),

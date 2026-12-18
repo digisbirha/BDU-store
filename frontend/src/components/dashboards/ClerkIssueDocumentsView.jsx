@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Download, FileText, RefreshCw, Save, ShieldCheck, View } from 'lucide-react';
 import { getClerkQueue, getRequest } from '../../services/requestService';
 import transactionService from '../../services/transactionService';
@@ -45,27 +45,37 @@ export default function ClerkIssueDocumentsView() {
   const currentPage = Math.min(page, pageCount);
   const filteredRequests = allFilteredRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  const loadRequests = async () => {
+  const resetSelection = useCallback((request) => {
+    const firstLine = request?.items?.[0];
+    setTransaction(null);
+    setDocument(null);
+    setDocuments([]);
+    setSelectedLineId(firstLine?._id || '');
+    setQuantity(firstLine?.issuedQuantity?.toString() || '');
+    setNotes('');
+  }, []);
+
+  const loadRequests = useCallback(async () => {
     setBusy(true); setError('');
     try {
       const data = responseData(await getClerkQueue());
       const operationalRequests = data.filter((request) => visibleStatuses.has(request.status));
       setRequests(operationalRequests);
-      setSelectedId((current) => current && operationalRequests.some((request) => request._id === current) ? current : operationalRequests[0]?._id || '');
+      const nextRequest = operationalRequests.find((request) => request._id === selectedId) || operationalRequests[0] || null;
+      if (nextRequest?._id !== selectedId) resetSelection(nextRequest);
+      setSelectedId(nextRequest?._id || '');
     } catch (requestError) { setError(errorMessage(requestError)); } finally { setBusy(false); }
-  };
+  }, [resetSelection, selectedId]);
 
-  useEffect(() => { loadRequests(); }, []);
-
-  useEffect(() => {
-    setTransaction(null); setDocument(null); setDocuments([]); setSelectedLineId(selectedRequest?.items?.[0]?._id || ''); setQuantity(selectedRequest?.items?.[0]?.issuedQuantity?.toString() || ''); setNotes('');
-  }, [selectedId]);
+  useEffect(() => { const timer = window.setTimeout(() => { void loadRequests(); }, 0); return () => window.clearTimeout(timer); }, [loadRequests]);
 
   const selectRequest = async (requestId) => {
+    resetSelection(requests.find((request) => request._id === requestId));
     setSelectedId(requestId); setNotice(''); setError('');
     try {
       const detail = responseData(await getRequest(requestId));
       setRequests((current) => current.map((request) => request._id === requestId ? detail : request));
+      resetSelection(detail);
     } catch (requestError) { setError(errorMessage(requestError)); }
   };
 
@@ -82,7 +92,7 @@ export default function ClerkIssueDocumentsView() {
     if (!Number.isInteger(issuedQuantity) || issuedQuantity < 1 || issuedQuantity > selectedLine.issuedQuantity) return setError('Enter a positive quantity no greater than the physically issued quantity.');
     setBusy(true); setError('');
     try {
-      const result = responseData(await transactionService.record({ itemId: selectedLine.item?._id || selectedLine.item, transactionType: 'out', quantity: issuedQuantity, requestId: selectedRequest._id, notes }));
+      const result = responseData(await transactionService.record({ itemId: selectedLine.item?._id || selectedLine.item, requestItemId: selectedLine._id, transactionType: 'out', quantity: issuedQuantity, requestId: selectedRequest._id, notes }));
       setTransaction(result); setDocument(result.document || null); setNotice(`Transaction ${result.data?.transactionNumber || result.transactionNumber || 'recorded'} was recorded.`); await loadRequests();
       const transactionId = result.data?._id || result._id;
       if (transactionId) await loadDocuments(transactionId);

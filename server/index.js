@@ -27,6 +27,11 @@ import masterDataRoutes from './src/routes/masterDataRoutes.js';
 import backupRoutes from './src/routes/backupRoutes.js';
 import errorMiddleware from './src/middleware/errorMiddleware.js';
 import localeMiddleware from './src/middleware/localeMiddleware.js';
+import { createCorsOriginCallback } from './src/middleware/corsOrigin.js';
+import publicRoutes from './src/routes/publicRoutes.js';
+import smsRoutes from './src/routes/smsRoutes.js';
+import emailRoutes from './src/routes/emailRoutes.js';
+import telegramRoutes from './src/routes/telegramRoutes.js';
 
 dotenv.config();
 
@@ -35,27 +40,23 @@ const server = http.createServer(app);
 
 const allowedOrigins = [
   process.env.CLIENT_URL,
+  process.env.CLIENT_ORIGIN,
   'http://localhost:5173',
   'http://127.0.0.1:5173',
 ].filter(Boolean);
 
 app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-
-    return callback(new Error('Origin is not allowed by CORS'));
-  },
+  origin: createCorsOriginCallback({ allowedOrigins, nodeEnv: process.env.NODE_ENV }),
   credentials: true,
 }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '3mb' }));
 app.use(localeMiddleware);
 app.get('/api/health', (_req, res) => {
   const database = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';
   const status = database === 'connected' ? 'ok' : 'degraded';
   res.status(status === 'ok' ? 200 : 503).json({ status, database, service: 'bdu-smart-store-api', timestamp: new Date().toISOString() });
 });
+app.use('/api/public', publicRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reports', reportRoutes);
@@ -72,6 +73,9 @@ app.use('/api/settings', settingsRoutes);
 app.use('/api/backup', backupRoutes);
 app.use('/api/master-data', masterDataRoutes);
 app.use('/api/support', supportRoutes);
+app.use('/api/sms', smsRoutes);
+app.use('/api/email', emailRoutes);
+app.use('/api/telegram', telegramRoutes);
 app.use('/api/newsletter', newsletterRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/smart-operations', smartOperationsRoutes);

@@ -1,0 +1,98 @@
+const catalogImageUrls = {
+  paper: '/catalog/paper.jpg',
+  graphPaper: '/catalog/graphPaper.jpg',
+  pen: '/catalog/pen.jpg',
+  pencil: '/catalog/pencil.jpg',
+  notebook: '/catalog/notebook.jpg',
+  envelope: '/catalog/envelope.jpg',
+  file: '/catalog/file.jpg',
+  stapler: '/catalog/stapler.jpg',
+  staplePins: '/catalog/staplePins.jpg',
+  marker: '/catalog/marker.jpg',
+  chalk: '/catalog/chalk.jpg',
+  labCoat: '/catalog/labCoat.jpg',
+  gloves: '/catalog/gloves.jpg',
+  goggles: '/catalog/goggles.jpg',
+  calculator: '/catalog/calculator.jpg',
+  whiteboardEraser: '/catalog/whiteboardEraser.jpg',
+  whiteboardMarker: '/catalog/whiteboardMarker.jpg',
+  computer: '/catalog/computer.jpg',
+  desktop: '/catalog/desktop.jpg',
+  laptop: '/catalog/laptop.jpg',
+  keyboard: '/catalog/keyboard.jpg',
+  mouse: '/catalog/mouse.jpg',
+  usbFlash: '/catalog/usbFlash.jpg',
+  toner: '/catalog/toner.jpg',
+  inkCartridge: '/catalog/inkCartridge.jpg',
+  hdmiCable: '/catalog/hdmiCable.jpg',
+  networkCable: '/catalog/networkCable.jpg',
+  printer: '/catalog/printer.jpg',
+  fluid: '/catalog/fluid.jpg',
+  brakeFluid: '/catalog/brakeFluid.jpg',
+  cleaning: '/catalog/cleaning.jpg',
+  handSoap: '/catalog/handSoap.jpg',
+  tape: '/catalog/tape.jpg',
+  ledBulb: '/catalog/ledBulb.jpg',
+  grease: '/catalog/grease.jpg',
+  office: '/catalog/office.jpg',
+  chair: '/catalog/chair.jpg',
+  cabinet: '/catalog/cabinet.jpg',
+  projector: '/catalog/projector.jpg',
+};
+
+const catalogImageByCode = {
+  'OFF-PAPER-A4': catalogImageUrls.paper,
+  'OFF-PEN-BLUE': catalogImageUrls.pen,
+  'OFF-PENCIL-GRAPHITE': catalogImageUrls.pencil,
+  'OFF-NOTEBOOK-A5': catalogImageUrls.notebook,
+  'OFF-ENVELOPE-A4': catalogImageUrls.envelope,
+  'OFF-FILE-LA': catalogImageUrls.file,
+  'OFF-STAPLER': catalogImageUrls.stapler,
+  'OFF-STAPLE-PINS': catalogImageUrls.staplePins,
+  'OFF-MARKER-BLACK': catalogImageUrls.marker,
+  'LAB-GLOVES': catalogImageUrls.gloves,
+  'LAB-GOGGLES': catalogImageUrls.goggles,
+  'LAB-COAT': catalogImageUrls.labCoat,
+  'LAB-CALCULATOR': catalogImageUrls.calculator,
+  'LAB-CHALK': catalogImageUrls.chalk,
+  'LAB-WB-ERASER': catalogImageUrls.whiteboardEraser,
+  'LAB-GRAPH-PAPER': catalogImageUrls.graphPaper,
+  'LAB-WB-MARKER': catalogImageUrls.whiteboardMarker,
+  'IT-KEYBOARD': catalogImageUrls.keyboard,
+  'IT-MOUSE': catalogImageUrls.mouse,
+  'IT-USB-FLASH': catalogImageUrls.usbFlash,
+  'IT-PRINTER-TONER': catalogImageUrls.toner,
+  'IT-PRINTER-INK': catalogImageUrls.inkCartridge,
+  'IT-HDMI': catalogImageUrls.hdmiCable,
+  'IT-NETWORK-CABLE': catalogImageUrls.networkCable,
+  'FAC-CLEAN-LIQUID': catalogImageUrls.cleaning,
+  'FAC-HAND-SOAP': catalogImageUrls.handSoap,
+  'FAC-CAR-ENGINE-OIL': catalogImageUrls.fluid,
+  'FAC-HYDRAULIC-OIL': catalogImageUrls.fluid,
+  'FAC-BRAKE-FLUID': catalogImageUrls.brakeFluid,
+  'FAC-LED-BULB': catalogImageUrls.ledBulb,
+  'FAC-LUBRICATING-GREASE': catalogImageUrls.grease,
+  'FAC-ELECTRICAL-TAPE': catalogImageUrls.tape,
+  'AST-PERSONAL-COMPUTER': catalogImageUrls.computer,
+  'AST-DESKTOP-COMPUTER': catalogImageUrls.desktop,
+  'AST-LAPTOP-COMPUTER': catalogImageUrls.laptop,
+  'AST-OFFICE-DESK': catalogImageUrls.office,
+  'AST-OFFICE-CHAIR': catalogImageUrls.chair,
+  'AST-PRINTER': catalogImageUrls.printer,
+  'AST-LASER-PRINTER': catalogImageUrls.printer,
+  'AST-DATA-PROJECTOR': catalogImageUrls.projector,
+  'AST-FILING-CABINET': catalogImageUrls.cabinet,
+};
+
+export function getCatalogImageUrl(item) {
+  if (item?.imageUrl) {
+    try {
+      const imageUrl = new URL(item.imageUrl);
+      if (imageUrl.protocol === 'https:') return imageUrl.href;
+    } catch {
+      // Fall back to the bundled catalog photo for invalid custom URLs.
+    }
+  }
+
+  return catalogImageByCode[String(item?.code || '').toUpperCase()] || '';
+}

@@ -43,5 +43,15 @@ documentSchema.index(
   { reference: 1, referenceModel: 1, 'metadata.type': 1 },
   { unique: true, partialFilterExpression: { 'metadata.type': 'issue_slip' } },
 );
+documentSchema.index(
+  { reference: 1, 'metadata.type': 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      referenceModel: 'MaterialRequest',
+      'metadata.type': 'request_pick_list',
+    },
+  },
+);
 
 export default mongoose.model('Document', documentSchema);

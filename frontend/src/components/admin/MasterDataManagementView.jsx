@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
-import { Edit3, MapPin, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Edit3, MapPin, Package, Plus, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import masterDataService from "../../services/masterDataService";
+import { getCatalogImageUrl } from "../../utils/catalogImage";
+import BulkItemUploadDialog from "./BulkItemUploadDialog";
 
 const config = {
   items: {
@@ -11,7 +13,6 @@ const config = {
       ["code", "Code"],
       ["unit", "Unit"],
       ["description", "Description"],
-      ["imageUrl", "Image URL"],
     ],
     columns: ["name", "code", "category", "unit", "materialType", "status"],
   },
@@ -57,6 +58,29 @@ const singular = {
 const errorMessage = (error, fallback) =>
   error.response?.data?.message || fallback;
 
+function ItemThumbnail({ item }) {
+  const [failed, setFailed] = useState(false);
+  const imageUrl = getCatalogImageUrl(item);
+
+  if (!imageUrl || failed) {
+    return (
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400">
+        <Package className="h-5 w-5" aria-hidden="true" />
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={imageUrl}
+      alt={item.name || "Catalog item"}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-1"
+    />
+  );
+}
+
 export default function MasterDataManagementView({ kind, onNavigate }) {
   const settings = config[kind];
   const [records, setRecords] = useState([]);
@@ -67,11 +91,12 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [success, setSuccess] = useState("");
+  const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [totalRecords, setTotalRecords] = useState(0);
   const pageSize = 10;
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setBusy(true);
     setNotice("");
     try {
@@ -92,11 +117,11 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
     } finally {
       setBusy(false);
     }
-  };
+  }, [filters, kind, page, settings.label]);
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 200);
     return () => window.clearTimeout(timer);
-  }, [kind, filters.search, filters.status, filters.type, page]);
+  }, [load]);
   useEffect(() => {
     queueMicrotask(() => setPage(1));
   }, [kind, filters.search, filters.status, filters.type]);
@@ -215,9 +240,23 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
   const pageCount = Math.max(1, Math.ceil(totalRecords / pageSize));
   const pageStart = totalRecords ? (page - 1) * pageSize + 1 : 0;
   const pageEnd = Math.min(page * pageSize, totalRecords);
+  const handleBulkImported = async (createdCount) => {
+    setSuccess(createdCount
+      ? `${createdCount} item${createdCount === 1 ? "" : "s"} created successfully.`
+      : "Import completed. No items were created; review the row results.");
+    await load();
+  };
 
   return (
     <div className="min-h-full space-y-5 bg-[linear-gradient(135deg,#f7fbff_0%,#eef7ff_55%,#f7faf9_100%)] p-6 lg:p-10">
+      {kind === "items" && bulkUploadOpen && (
+        <BulkItemUploadDialog
+          categories={categories}
+          onClose={() => setBulkUploadOpen(false)}
+          onImported={handleBulkImported}
+          onNavigate={onNavigate}
+        />
+      )}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-600">
@@ -230,14 +269,26 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
             Validated records stored in MongoDB.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAdd}
-          className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white"
-        >
-          <Plus className="h-4 w-4" />
-          Add {settings.label}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {kind === "items" && (
+            <button
+              type="button"
+              onClick={() => { setBulkUploadOpen(true); setNotice(""); setSuccess(""); }}
+              className="flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-3 text-sm font-bold text-blue-700 shadow-sm hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Upload className="h-4 w-4" />
+              Bulk upload
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openAdd}
+            className="flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-800"
+          >
+            <Plus className="h-4 w-4" />
+            Add {settings.label}
+          </button>
+        </div>
       </div>
       {notice && (
         <div
@@ -314,7 +365,7 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
       </section>
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
+          <table className={`w-full ${kind === "items" ? "min-w-[960px]" : "min-w-[760px]"} text-left text-xs`}>
             <thead className="bg-slate-50">
               <tr>
                 {settings.columns.map((column) => (
@@ -344,7 +395,15 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
                 records.map((record) => (
                   <tr key={record._id} className="border-t border-slate-100">
                     <td className="px-5 py-4 font-bold text-slate-800">
-                      {valueFor(record, settings.columns[0])}
+                      {kind === "items" ? (
+                        <div className="flex min-w-[220px] items-center gap-3">
+                          <ItemThumbnail item={record} />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-slate-900">{record.name || "Unnamed item"}</p>
+                            <p className="mt-1 truncate text-[11px] font-medium text-slate-500">{record.description || record.code || "No description"}</p>
+                          </div>
+                        </div>
+                      ) : valueFor(record, settings.columns[0])}
                     </td>
                     {settings.columns.slice(1).map((column) => (
                       <td key={column} className="px-5 py-4 text-slate-600">
@@ -449,7 +508,7 @@ export default function MasterDataManagementView({ kind, onNavigate }) {
                       placeholder="https://example.com/item-image.jpg"
                       className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm"
                     />
-                    <span className="mt-1 block text-[10px] font-normal text-slate-500">Optional. Only HTTPS/HTTP image URLs are accepted and displayed in Storekeeper inventory.</span>
+                    <span className="mt-1 block text-[10px] font-normal text-slate-500">Optional HTTPS image URL. Leave blank to use the catalog photo matched to this item code.</span>
                   </label>
                   <label className="text-xs font-bold text-slate-700">
                     Unit cost (ETB)

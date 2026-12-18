@@ -3,8 +3,11 @@ import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, Chevro
 import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import api from '../services/api';
+import { ROLE_PERMISSIONS } from '../../../shared/rolePermissions.js';
 
 const paymentMethods = [['cash', 'Cash'], ['bank_transfer', 'Bank transfer'], ['institutional_payment', 'Institutional payment'], ['payroll_deduction', 'Payroll deduction'], ['other', 'Other']];
+const statusOptions = ['reported', 'store_verified', 'supervisor_verified', 'financial_assessment', 'payment_required', 'payment_verified', 'waived', 'resolved', 'closed'];
+const roleLabels = { admin: 'Administrator', property_admin: 'Property Administrator', head: 'Department Head', storekeeper: 'Storekeeper', requester: 'Requester / Employee' };
 const statusTones = {
   reported: 'border-amber-200 bg-amber-50 text-amber-800',
   store_verified: 'border-blue-200 bg-blue-50 text-blue-800',
@@ -49,6 +52,28 @@ export default function MaterialLossReportsPage({ embedded = false }) {
   const [refreshing, setRefreshing] = useState(false);
   const [expandedReportId, setExpandedReportId] = useState('');
   const role = user?.role;
+  const allowedPermissions = ROLE_PERMISSIONS[role] || [];
+  const effectivePermissions = Array.isArray(user?.permissions)
+    ? user.permissions.filter((permission) => allowedPermissions.includes(permission))
+    : allowedPermissions;
+  const hasPermission = (permission) => effectivePermissions.includes(permission);
+  const canAssessLoss = ['admin', 'property_admin'].includes(role)
+    && (hasPermission('asset.manage') || hasPermission('request.authorize'));
+  const canPerformAction = (endpoint) => ({
+    'store-verification': role === 'storekeeper' && hasPermission('inventory.update'),
+    'supervisor-verification': role === 'head' && hasPermission('request.view_department'),
+    assessment: canAssessLoss,
+    'payment-proof': role === 'requester' && hasPermission('request.view_own'),
+    'payment-verification': canAssessLoss,
+    close: canAssessLoss,
+  })[endpoint] || false;
+  const lossActionPermissions = [
+    ['request.create', 'Report material loss'],
+    ['inventory.update', 'Verify at store'],
+    ['request.view_department', 'Verify department cases'],
+    ['request.view_own', 'Submit payment proof'],
+  ].filter(([permission]) => hasPermission(permission));
+  if (canAssessLoss) lossActionPermissions.push(['asset.manage or request.authorize', 'Assess, verify payment, and close']);
   const isRequester = role === 'requester';
   const roleStep = isRequester ? 0 : role === 'storekeeper' ? 1 : role === 'head' ? 2 : 3;
 
@@ -134,6 +159,10 @@ export default function MaterialLossReportsPage({ embedded = false }) {
   };
 
   const act = async (report, endpoint, body = {}) => {
+    if (!canPerformAction(endpoint)) {
+      setError('Your active role does not have permission to perform this action.');
+      return;
+    }
     const comments = workflowNotes[report._id]?.trim() || '';
     if (['store-verification', 'supervisor-verification', 'payment-verification', 'close'].includes(endpoint) && comments.length < 5) {
       setError('Add a verification note of at least 5 characters before continuing.');
@@ -162,12 +191,17 @@ export default function MaterialLossReportsPage({ embedded = false }) {
   return <Container className={`${embedded ? 'min-h-full' : 'min-h-screen'} bg-slate-50 text-slate-800`}>
     {!embedded && <header className="border-b border-slate-200 bg-white px-5 py-4 lg:px-8"><div className="mx-auto flex max-w-6xl items-center justify-between gap-4"><div><p className="text-[10px] font-bold uppercase text-rose-700">Material lifecycle · accountability</p><h1 className="mt-1 text-xl font-extrabold text-slate-900">Material loss reports</h1><p className="mt-1 text-xs text-slate-500">Loss is tracked separately from return. Stock is not adjusted; payment requires verified proof.</p></div><Link to="/dashboard" className="inline-flex shrink-0 items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-50"><ArrowLeft className="h-4 w-4" />Dashboard</Link></div></header>}
     <div className={`mx-auto ${embedded ? 'max-w-none space-y-2 p-2 lg:p-3' : 'max-w-6xl space-y-4 p-5 lg:px-8'}`}>
+      <section aria-label="Active role and loss-report permissions" className={`flex flex-wrap items-center gap-2 rounded-lg border border-blue-100 bg-blue-50/60 ${embedded ? 'px-2 py-2' : 'px-4 py-3'}`}>
+        <span className="text-xs font-bold text-slate-700">Active role: <span className="text-blue-800">{roleLabels[role] || role || 'Unknown'}</span></span>
+        <span className="hidden text-slate-400 sm:inline" aria-hidden="true">|</span>
+        {lossActionPermissions.length ? lossActionPermissions.map(([, label]) => <span key={label} className="rounded-full border border-blue-100 bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-700">{label}</span>) : <span className="text-xs font-semibold text-rose-700">No loss-report actions are enabled for this account.</span>}
+      </section>
       <section className="grid grid-cols-3 gap-2" aria-label="Loss report summary">
         {[['Open cases', summary.openCases], ['Awaiting verification', summary.awaitingVerification], ['Awaiting finance', summary.awaitingFinance]].map(([label, value]) => <div key={label} className={`flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white ${embedded ? 'px-2 py-1.5' : 'px-4 py-3'}`}><p className="text-[9px] font-bold uppercase text-slate-500 sm:text-[10px]">{label}</p><p className="text-lg font-extrabold text-slate-900">{value}</p></div>)}
       </section>
       <div className={`flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-white ${embedded ? 'p-1.5' : 'p-3'}`}>
         <label className="min-w-[200px] flex-1 text-[10px] font-bold text-slate-600">Search cases<span className="relative mt-1 block"><Search className="absolute left-3 top-2 h-4 w-4 text-slate-400" /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Report, requester, material, department" className={`${embedded ? 'h-8' : 'h-9'} w-full rounded-md border border-slate-200 pl-9 pr-3 text-xs font-normal outline-none focus:border-emerald-600`} /></span></label>
-        <label className="min-w-[150px] text-[10px] font-bold text-slate-600">Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className={`${embedded ? 'h-8' : 'h-9'} mt-1 block w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-normal`}><option value="all">All statuses</option>{['reported', 'store_verified', 'supervisor_verified', 'payment_required', 'payment_verified', 'waived', 'resolved', 'closed'].map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}</select></label>
+        <label className="min-w-[150px] text-[10px] font-bold text-slate-600">Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className={`${embedded ? 'h-8' : 'h-9'} mt-1 block w-full rounded-md border border-slate-200 bg-white px-3 text-xs font-normal`}><option value="all">All statuses</option>{statusOptions.map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}</select></label>
         <button type="button" onClick={() => void refreshReports(pagination.page)} disabled={refreshing} className={`inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 ${embedded ? 'h-8' : 'h-9'}`}><RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />Refresh</button>
         {(searchQuery || statusFilter !== 'all') && <button type="button" onClick={() => { setSearchQuery(''); setStatusFilter('all'); }} className={`rounded-md px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 ${embedded ? 'h-8' : 'h-9'}`}>Clear filters</button>}
       </div>

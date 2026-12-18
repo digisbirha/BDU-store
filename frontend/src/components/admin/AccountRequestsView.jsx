@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, Search, X } from 'lucide-react';
 import api from '../../services/api';
+import { DEPARTMENTS, normalizeDepartment } from '../../utils/constants';
+import { normalizeEthiopianPhone, validateEthiopianPhone } from '../../../../shared/ethiopianPhone.js';
+
+const normalizeActivationDepartment = (value) => {
+  const submittedDepartment = String(value || '').trim();
+  const simplifiedDepartment = submittedDepartment
+    .replace(/^(?:department|dept\.?|college|faculty)\s+(?:of\s+)?/i, '')
+    .replace(/\s+(?:department|dept\.?)$/i, '');
+
+  return normalizeDepartment(submittedDepartment) || normalizeDepartment(simplifiedDepartment);
+};
 
 const statusStyles = {
   Open: 'bg-amber-100 text-amber-800',
@@ -15,11 +26,14 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
+  const [noticeType, setNoticeType] = useState('error');
   const [updatingId, setUpdatingId] = useState('');
   const [activationRequest, setActivationRequest] = useState(null);
   const [activationPassword, setActivationPassword] = useState('');
   const [activationEmployeeId, setActivationEmployeeId] = useState('');
+  const [activationPhone, setActivationPhone] = useState('');
   const [activationDepartment, setActivationDepartment] = useState('');
+  const [activationError, setActivationError] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 6;
 
@@ -30,8 +44,11 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
       const payload = response.data && typeof response.data === 'object' ? response.data : {};
       setRequests(Array.isArray(payload.data) ? payload.data : []);
       setNotice('');
+      return true;
     } catch (error) {
       setNotice(error.response?.data?.message || error.response?.data?.error || 'Unable to load account requests.');
+      setNoticeType('error');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -41,22 +58,32 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
     setActivationRequest(request);
     setActivationPassword('');
     setActivationEmployeeId(request.employeeId || '');
-    setActivationDepartment(request.department || '');
+    setActivationPhone(request.phone || '');
+    setActivationDepartment(normalizeActivationDepartment(request.department));
+    setActivationError('');
     setNotice('');
   };
 
   const activateAccount = async (event) => {
     event.preventDefault();
+    const phoneError = validateEthiopianPhone(activationPhone, { required: true });
+    if (phoneError) {
+      setActivationError(phoneError);
+      return;
+    }
+    setActivationError('');
     setUpdatingId(activationRequest._id);
     try {
-      const response = await api.post(`/support/${activationRequest._id}/activate`, { password: activationPassword, employeeId: activationEmployeeId, department: activationDepartment });
+      const response = await api.post(`/support/${activationRequest._id}/activate`, { password: activationPassword, employeeId: activationEmployeeId, phone: normalizeEthiopianPhone(activationPhone), department: activationDepartment });
       setActivationRequest(null);
       setActivationPassword('');
-      setNotice('');
-      await loadRequests();
-      setNotice(response.data.message);
+      setActivationPhone('');
+      if (await loadRequests()) {
+        setNotice(response.data.message);
+        setNoticeType('success');
+      }
     } catch (error) {
-      setNotice(error.response?.data?.message || error.response?.data?.error || 'The account could not be activated.');
+      setActivationError(error.response?.data?.message || error.response?.data?.error || 'The account could not be activated.');
     } finally {
       setUpdatingId('');
     }
@@ -69,11 +96,16 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
 
   const updateStatus = async (requestId, status) => {
     setUpdatingId(requestId);
+    setNotice('');
     try {
       await api.patch(`/support/${requestId}/status`, { status });
-      await loadRequests();
+      if (await loadRequests()) {
+        setNotice(`Request status updated to ${status}.`);
+        setNoticeType('success');
+      }
     } catch (error) {
       setNotice(error.response?.data?.message || 'The request status could not be updated.');
+      setNoticeType('error');
     } finally {
       setUpdatingId('');
     }
@@ -121,7 +153,7 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
         <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} className="rounded-xl border border-slate-200 px-3 py-3 text-sm font-semibold text-slate-700"><option value="All">All statuses</option><option>Open</option><option>In Progress</option><option>Resolved</option></select>
         <button type="button" onClick={() => void loadRequests()} className="rounded-xl border border-slate-200 px-4 py-3 text-sm font-bold text-slate-700 hover:border-blue-300 hover:bg-blue-50">Refresh</button>
       </div>
-      {notice && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{notice}</div>}
+      {notice && <div role={noticeType === 'success' ? 'status' : 'alert'} className={`rounded-xl border px-4 py-3 text-sm font-semibold ${noticeType === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>{notice}</div>}
       {loading ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading {queueType === 'accounts' ? 'account' : 'material sourcing'} requests...</div> : visibleRequests.length === 0 ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">{query || statusFilter !== 'All' ? 'No requests match these filters.' : queueType === 'accounts' ? 'No account requests found.' : 'No material sourcing requests are waiting for review.'}</div> : (
         <div className="max-h-[calc(100vh-330px)] min-h-[360px] overflow-auto overscroll-contain rounded-2xl border border-slate-200 bg-white shadow-sm">
           <table className="min-w-[1040px] w-full border-collapse text-left text-xs">
@@ -168,7 +200,109 @@ export default function AccountRequestsView({ onNavigate = () => {} }) {
           </div>
         </div>
       )}
-      {activationRequest && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"><form onSubmit={activateAccount} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><div className="flex items-start justify-between"><div><h3 className="text-xl font-black text-slate-900">Activate Account</h3><p className="mt-1 text-xs text-slate-500">Create the role-based login for {activationRequest.name}.</p></div><button type="button" onClick={() => setActivationRequest(null)} aria-label="Close activation dialog" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button></div><div className="mt-5 space-y-4"><div className="rounded-xl bg-slate-50 p-4 text-sm"><p><b>Email:</b> {activationRequest.email}</p><p className="mt-1"><b>Requested role:</b> {activationRequest.requestedRole}</p></div><label className="block text-xs font-bold text-slate-700">Employee ID<input required value={activationEmployeeId} onChange={(event) => setActivationEmployeeId(event.target.value)} placeholder="Enter employee ID" className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" /></label><label className="block text-xs font-bold text-slate-700">Department<input required readOnly value={activationDepartment} className="mt-1.5 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700" /></label><label className="block text-xs font-bold text-slate-700">Set initial password<input required minLength="8" type="password" value={activationPassword} onChange={(event) => setActivationPassword(event.target.value)} placeholder="At least 8 characters" className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm" /></label></div><div className="mt-6 flex justify-end gap-3"><button type="button" onClick={() => setActivationRequest(null)} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-700">Cancel</button><button type="submit" disabled={updatingId === activationRequest._id} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{updatingId === activationRequest._id ? 'Activating...' : <><KeyRound className="h-4 w-4" />Activate Account</>}</button></div></form></div>}
+      {activationRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form
+            onSubmit={activateAccount}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="activate-account-title"
+            className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 id="activate-account-title" className="text-xl font-black text-slate-900">Activate Account</h3>
+                <p className="mt-1 text-sm text-slate-500">Create the role-based login for {activationRequest.name}.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivationRequest(null)}
+                disabled={updatingId === activationRequest._id}
+                aria-label="Close activation dialog"
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-5 space-y-4">
+              <div className="rounded-xl bg-slate-50 p-4 text-sm text-slate-700">
+                <p><b>Email:</b> {activationRequest.email}</p>
+                <p className="mt-1"><b>Requested role:</b> {activationRequest.requestedRole}</p>
+              </div>
+              <label className="block text-sm font-semibold text-slate-700">
+                Employee ID
+                <input
+                  required
+                  value={activationEmployeeId}
+                  onChange={(event) => { setActivationEmployeeId(event.target.value); setActivationError(''); }}
+                  placeholder="Enter employee ID"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Phone number
+                <input
+                  required
+                  type="tel"
+                  autoComplete="tel"
+                  pattern="(?:\+251|0)[79][0-9]{8}"
+                  value={activationPhone}
+                  onChange={(event) => { setActivationPhone(event.target.value); setActivationError(''); }}
+                  placeholder="+251912345678 or 0912345678"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Department
+                <select
+                  required
+                  value={activationDepartment}
+                  onChange={(event) => { setActivationDepartment(event.target.value); setActivationError(''); }}
+                  className="mt-1.5 h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                >
+                  <option value="">Select a department</option>
+                  {DEPARTMENTS.map((department) => <option key={department} value={department}>{department}</option>)}
+                </select>
+                {activationRequest.department && !activationDepartment && (
+                  <span className="mt-1.5 block text-xs font-normal text-amber-700">
+                    The submitted department does not match the department list. Choose the correct department to continue.
+                  </span>
+                )}
+              </label>
+              <label className="block text-sm font-semibold text-slate-700">
+                Set initial password
+                <input
+                  required
+                  minLength="8"
+                  type="password"
+                  value={activationPassword}
+                  onChange={(event) => setActivationPassword(event.target.value)}
+                  placeholder="At least 8 characters"
+                  className="mt-1.5 h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                />
+              </label>
+            </div>
+            {activationError && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{activationError}</p>}
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setActivationRequest(null)}
+                disabled={updatingId === activationRequest._id}
+                className="min-h-11 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updatingId === activationRequest._id}
+                className="flex min-h-11 items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-50"
+              >
+                {updatingId === activationRequest._id ? 'Activating...' : <><KeyRound className="h-4 w-4" />Activate Account</>}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,19 +1,20 @@
 import fs from 'fs-extra';
 import path from 'path';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { fileURLToPath } from 'node:url';
 import BackupMetadata from '../models/BackupMetadata.js';
 import AuditLog from '../models/AuditLog.js';
 import mongoose from 'mongoose';
+import { assertBackupAdministrator } from './backupAuthorization.js';
+import { resolveMongoTool } from './mongoTools.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
-const BACKUP_DIR = path.join(process.cwd(), 'server', 'backups');
+const BACKUP_DIR = fileURLToPath(new URL('../../backups/', import.meta.url));
 
 export const restoreBackup = async (backupId, user, options = {}) => {
-  if (user.role !== 'ADMIN') {
-    throw Object.assign(new Error('Only administrators can restore backups.'), { statusCode: 403 });
-  }
+  assertBackupAdministrator(user);
 
   const metadata = await BackupMetadata.findById(backupId);
   if (!metadata) throw Object.assign(new Error('Backup not found.'), { statusCode: 404 });
@@ -56,8 +57,10 @@ export const restoreBackup = async (backupId, user, options = {}) => {
     }
 
     // Execute mongorestore
-    const mongoRestoreCmd = `mongorestore --uri "${targetUri}" "${dumpPath}" --verbose`;
-    await execAsync(mongoRestoreCmd, { maxBuffer: 50 * 1024 * 1024 });
+    await execFileAsync(resolveMongoTool('mongorestore'), ['--uri', targetUri, dumpPath, '--verbose'], {
+      maxBuffer: 50 * 1024 * 1024,
+      windowsHide: true,
+    });
 
     // Post-restore verification: Verify data integrity
     const verifyClient = new (await import('mongodb')).MongoClient(targetUri);
@@ -120,7 +123,9 @@ export const restoreBackup = async (backupId, user, options = {}) => {
     };
   } catch (error) {
     restoreStatus = 'FAILED';
-    restoreDetails = error.message;
+    restoreDetails = error.code === 'ENOENT'
+      ? 'MongoDB Database Tools (mongorestore) could not be found.'
+      : error.message;
 
     // Record failed restore attempt
     await BackupMetadata.findByIdAndUpdate(backupId, {
@@ -147,14 +152,15 @@ export const restoreBackup = async (backupId, user, options = {}) => {
       description: `Backup restoration failed: ${restoreDetails}`,
     });
 
+    if (error.code === 'ENOENT') {
+      throw Object.assign(new Error('MongoDB Database Tools (mongorestore) could not be found. Install the tools or set MONGORESTORE_PATH, then restart the API.'), { statusCode: 424 });
+    }
     throw error;
   }
 };
 
 export const getRestoreHistory = async (backupId, user) => {
-  if (user.role !== 'ADMIN') {
-    throw Object.assign(new Error('Only administrators can view restore history.'), { statusCode: 403 });
-  }
+  assertBackupAdministrator(user);
 
   const metadata = await BackupMetadata.findById(backupId).populate('restoreAttempts.restoreBy', 'name email').lean();
   if (!metadata) throw Object.assign(new Error('Backup not found.'), { statusCode: 404 });

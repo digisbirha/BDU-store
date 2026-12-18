@@ -7,6 +7,7 @@ const masterDataService = {
   deleteCategory: (id) => api.delete(`/master-data/categories/${id}`),
   items: (params) => api.get('/master-data/items', { params }),
   createItem: (data) => api.post('/master-data/items', data),
+  bulkCreateItems: (items) => api.post('/master-data/items/bulk', { items }),
   updateItem: (id, data) => api.patch(`/master-data/items/${id}`, data),
   deleteItem: (id) => api.delete(`/master-data/items/${id}`),
   locations: (params) => api.get('/master-data/locations', { params }),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Bell,
@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleUserRound,
   ClipboardCheck,
+  ClipboardList,
   Clock3,
   Eye,
   FileText,
@@ -20,17 +21,21 @@ import {
   LogOut,
   Menu,
   Package,
+  RefreshCw,
   Search,
   UserRound,
   X,
   XCircle,
 } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
-import { decideRequest, getHeadRequests } from "../../services/requestService";
+import useNotifications from "../../hooks/useNotifications";
+import { decideRequest, getHeadRequestHistory, getHeadRequests } from "../../services/requestService";
+import dashboardService from "../../services/dashboardService";
 import SmartCopilotPanel from "../SmartCopilotPanel";
 import NotificationsView from "../admin/NotificationsView";
 import bduLogo from "../../assets/logo.png";
-import { DEPARTMENTS, REQUEST_STATUS } from "../../utils/constants";
+import headCampusImage from "../../assets/image2.png";
+import { DEPARTMENTS, isHeadApprovedRequest, REQUEST_STATUS } from "../../utils/constants";
 import HeadPendingRequestsWorkspace from "./HeadPendingRequestsWorkspace";
 import HeadAllRequestsWorkspace from "./HeadAllRequestsWorkspace";
 import HeadApprovedRequestsWorkspace from "./HeadApprovedRequestsWorkspace";
@@ -38,28 +43,30 @@ import HeadRejectedRequestsWorkspace from "./HeadRejectedRequestsWorkspace";
 import HeadReportsWorkspace from "./HeadReportsWorkspace";
 import HeadProfileImageSettingsWorkspace from "./HeadProfileImageSettingsWorkspace";
 import HeadNotificationsWorkspace from "./HeadNotificationsWorkspace";
+import HeadWorkspaceHeader from "./HeadWorkspaceHeader";
 import HeadSharedFooter from "./HeadSharedFooter";
+import { openSmartChatWorkspace } from "../../utils/smartChat";
 import InventoryAdjustmentWorkflow from "../../pages/InventoryAdjustmentWorkflow";
 import MaterialLossReportsPage from "../../pages/MaterialLossReportsPage";
+import MaterialRequestTracking from "../requests/MaterialRequestTracking";
+import LanguageSwitcher from "../LanguageSwitcher";
 
 const navItems = [
   ["Dashboard", LayoutDashboard],
   ["Pending Requests", Clock3],
   ["Stock Edit Approvals", ClipboardCheck],
   ["All Requests", FileText],
+  ["Request Tracking", ClipboardList],
   ["Approved Requests", CheckCircle2],
   ["Rejected Requests", XCircle],
   ["Reports", FileSpreadsheet],
   ["Loss Reports", FileWarning],
-  ["Profile", UserRound],
-  ["Notifications", Bell],
 ];
 
 function getStoredHeadProfileAvatar() {
   if (typeof window === "undefined") return "";
-
   try {
-    return localStorage.getItem("headProfileAvatar") || "";
+    return JSON.parse(localStorage.getItem("user") || "null")?.profilePhoto || "";
   } catch {
     return "";
   }
@@ -133,7 +140,7 @@ function TrendChart({ requests = [] }) {
     const ageInDays = Math.floor((now.getTime() - new Date(request.requestDate || request.createdAt).getTime()) / 86400000);
     return statuses.includes(request.status) && ageInDays >= (4 - weekIndex) * 7 && ageInDays < (5 - weekIndex) * 7;
   }).length);
-  const series = [["#2f9e52", bucket([REQUEST_STATUS.HEAD_APPROVED])], ["#f59e0b", bucket([REQUEST_STATUS.PENDING_HEAD_APPROVAL, REQUEST_STATUS.RETURNED_FOR_CORRECTION])], ["#dc3545", bucket([REQUEST_STATUS.HEAD_REJECTED])]];
+  const series = [["#2f9e52", bucket([REQUEST_STATUS.HEAD_APPROVED, "Pending Property Admin Authorization"])], ["#f59e0b", bucket([REQUEST_STATUS.PENDING_HEAD_APPROVAL, "Pending Head Approval", REQUEST_STATUS.RETURNED_FOR_CORRECTION])], ["#dc3545", bucket([REQUEST_STATUS.HEAD_REJECTED, "Rejected by Head"])]];
   const maximum = Math.max(...series.flatMap(([, values]) => values), 1);
   return (
     <div>
@@ -224,16 +231,16 @@ function mapRequestForDashboard(request) {
 
 function mapDecisionForDashboard(request) {
   const requestDate = new Date(request.updatedAt || request.createdAt || Date.now()).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-  const status = request.status === REQUEST_STATUS.HEAD_APPROVED ? "Approved" : request.status === REQUEST_STATUS.HEAD_REJECTED ? "Rejected" : request.status;
+  const status = [REQUEST_STATUS.HEAD_APPROVED, "Pending Property Admin Authorization"].includes(request.status) ? "Approved" : [REQUEST_STATUS.HEAD_REJECTED, "Rejected by Head"].includes(request.status) ? "Rejected" : request.status;
   return [request.requestId || request._id, status, request.items?.[0]?.item?.name || "Material request", requestDate];
 }
 
 function mapScopedRequestRow(request) {
-  const status = request.status === REQUEST_STATUS.PENDING_HEAD_APPROVAL
+  const status = [REQUEST_STATUS.PENDING_HEAD_APPROVAL, "Pending Head Approval"].includes(request.status)
     ? "Pending"
-    : request.status === REQUEST_STATUS.HEAD_APPROVED
+    : [REQUEST_STATUS.HEAD_APPROVED, "Pending Property Admin Authorization"].includes(request.status)
       ? "Approved"
-      : request.status === REQUEST_STATUS.HEAD_REJECTED
+      : [REQUEST_STATUS.HEAD_REJECTED, "Rejected by Head"].includes(request.status)
         ? "Rejected"
         : request.status;
   const item = request.items?.[0];
@@ -2379,42 +2386,34 @@ function HeadNotificationsView({
   );
 }
 
-function HeadSidebar({ activeNav, onNavigate, onLogout, department, pendingCount, decisionCount, mobileOpen, onMobileClose }) {
+function HeadSidebar({ activeNav, onNavigate, pendingCount, decisionCount, mobileOpen, onMobileClose, collapsed = false }) {
   return (
     <>
-      <aside className="head-sidebar head-sidebar-rail hidden w-64 shrink-0 flex-col text-white lg:flex">
-        <div className="border-b border-white/25 px-4 py-5">
-          <div className="flex items-center gap-3 rounded-2xl border border-white/30 bg-white/15 px-3 py-3 shadow-inner">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white p-1 shadow-lg shadow-blue-950/15">
-              <img src={bduLogo} alt="BDU Logo" className="h-full w-full object-contain" />
+      <aside className={`head-sidebar head-sidebar-rail hidden shrink-0 flex-col text-white transition-[width] duration-200 lg:flex ${collapsed ? "w-20" : "w-64"}`}>
+        <div className={`border-b border-white/15 py-5 ${collapsed ? "px-2" : "px-4"}`}>
+          <div className="flex flex-col items-center rounded-2xl px-3 py-2 text-center">
+            <div className={`flex items-center justify-center rounded-full bg-white p-1.5 shadow-lg shadow-blue-950/25 ${collapsed ? "h-12 w-12" : "h-16 w-16"}`}>
+              <img src={bduLogo} alt="Bahir Dar University" className="h-full w-full rounded-full object-contain" />
             </div>
-            <div>
-              <p className="text-sm font-bold">BDU Smart Store</p>
-              <p className="text-[11px] text-blue-50">Head approval workspace</p>
-            </div>
-          </div>
-          <div className="mt-4 rounded-xl border border-white/30 bg-white/15 px-3 py-2.5">
-            <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-blue-50">Authorized department</p>
-            <p className="mt-1 truncate text-xs font-bold">{department || "Department unavailable"}</p>
+            {!collapsed && <><p className="mt-3 text-base font-black tracking-tight">BDU Smart Store</p><p className="text-[10px] font-medium text-blue-100">Staff Portal</p></>}
           </div>
         </div>
-        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-5" aria-label="Head dashboard navigation">
+        <nav className={`min-h-0 flex-1 space-y-1 overflow-y-auto py-5 ${collapsed ? "px-2" : "px-3"}`} aria-label="Head dashboard navigation">
           {navItems.map(([label, Icon]) => (
-            <button key={label} type="button" onClick={() => onNavigate(label)} className={`group relative flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[11px] font-semibold transition ${activeNav === label ? "bg-white text-[#214c89] shadow-sm" : "text-blue-50 hover:bg-white/15"}`}>
-              {activeNav === label && <span className="absolute left-0 h-6 w-1 rounded-r-full bg-blue-700" aria-hidden="true" />}
-              <Icon className={`h-4 w-4 shrink-0 ${activeNav === label ? "text-blue-700" : "text-blue-100 group-hover:text-white"}`} />
-              <span className="truncate">{label}</span>
-              {label === "Pending Requests" && pendingCount > 0 && <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-[10px] text-[#281b4d]">{pendingCount}</span>}
-              {label === "Approved Requests" && decisionCount > 0 && <span className="ml-auto rounded-full bg-emerald-400 px-2 py-0.5 text-[10px] text-[#12351f]">{decisionCount}</span>}
+            <button key={label} type="button" onClick={() => onNavigate(label)} aria-label={label} title={collapsed ? label : undefined} className={`group relative flex min-h-11 w-full items-center rounded-xl py-3 text-left text-[11px] font-semibold transition ${collapsed ? "justify-center px-2" : "gap-3 px-3"} ${activeNav === label ? "bg-gradient-to-r from-sky-500 to-blue-500 text-white shadow-lg shadow-blue-950/25" : "text-blue-50 hover:bg-white/10"}`}>
+              {activeNav === label && <span className="absolute left-0 h-6 w-1 rounded-r-full bg-white" aria-hidden="true" />}
+              <Icon className={`h-4 w-4 shrink-0 ${activeNav === label ? "text-white" : "text-blue-100 group-hover:text-white"}`} />
+              {!collapsed && <span className="truncate">{label}</span>}
+              {!collapsed && label === "Pending Requests" && pendingCount > 0 && <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-[10px] text-[#281b4d]">{pendingCount}</span>}
+              {!collapsed && label === "Approved Requests" && decisionCount > 0 && <span className="ml-auto rounded-full bg-emerald-400 px-2 py-0.5 text-[10px] text-[#12351f]">{decisionCount}</span>}
             </button>
           ))}
         </nav>
-        <div className="border-t border-white/25 px-3 py-4">
-          <p className="px-2 text-[10px] text-blue-50">Accountable approvals</p>
-          <button type="button" onClick={onLogout} className="mt-3 flex w-full items-center gap-3 rounded-lg px-2 py-2 text-[11px] font-semibold text-white hover:bg-white/10 hover:text-purple-200">
-            <LogOut className="h-4 w-4" />
-            Logout
-          </button>
+        <div className={`relative isolate shrink-0 overflow-hidden border-t border-white/15 px-4 py-4 ${collapsed ? "hidden" : ""}`}>
+          <img src={headCampusImage} alt="" aria-hidden="true" className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_55%] opacity-40" />
+          <div className="absolute inset-0 -z-10 bg-gradient-to-t from-[#041b4a]/95 to-[#073875]/75" />
+          <p className="font-serif text-sm font-bold italic text-white">Bahir Dar University</p>
+          <p className="mt-1 text-[9px] font-medium text-blue-100">Knowledge · Service · Progress</p>
         </div>
       </aside>
       {mobileOpen && <div className="fixed inset-0 z-40 bg-slate-950/35 lg:hidden" onClick={onMobileClose} role="presentation"><aside className="head-sidebar flex h-full w-72 flex-col overflow-hidden p-4 text-white shadow-2xl" onClick={(event) => event.stopPropagation()}><div className="flex shrink-0 items-center justify-between border-b border-white/25 pb-4"><span className="text-sm font-bold">Head navigation</span><button type="button" onClick={onMobileClose} className="rounded-lg px-2 py-1 text-lg text-blue-50 hover:bg-white/15" aria-label="Close navigation">×</button></div><nav className="min-h-0 flex-1 space-y-1 overflow-y-auto py-5" aria-label="Head dashboard navigation">{navItems.map(([label, Icon]) => <button key={label} type="button" onClick={() => { onNavigate(label); onMobileClose(); }} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[11px] font-semibold ${activeNav === label ? "bg-white text-[#214c89] shadow-sm" : "text-blue-50 hover:bg-white/15"}`}><Icon className="h-4 w-4" /><span>{label}</span>{label === "Pending Requests" && pendingCount > 0 && <span className="ml-auto rounded-full bg-amber-300 px-2 py-0.5 text-[10px] text-amber-950">{pendingCount}</span>}</button>)}</nav></aside></div>}
@@ -2425,28 +2424,285 @@ function HeadSidebar({ activeNav, onNavigate, onLogout, department, pendingCount
   );
 }
 
-function HeadDashboardHome({ user, displayName, pending, decisions, requests, approvedCount, rejectedCount, loading, loadError, onDecision, onNavigate, onLogout, mobileNavOpen, onMobileToggle }) {
-  const totalRequests = pending.length + decisions.length;
+function HeadWorkspaceLayout({
+  user,
+  activeNav,
+  pendingCount,
+  decisionCount,
+  mobileNavOpen,
+  onMobileClose,
+  onToggleNavigation,
+  sidebarCollapsed,
+  searchQuery,
+  onSearchChange,
+  onSearchSubmit,
+  onRefresh,
+  loading,
+  unreadCount,
+  requests,
+  onNavigate,
+  onLogout,
+  children,
+}) {
+  return (
+    <div className="flex min-h-screen flex-col bg-[#f7faff] text-slate-800 lg:flex-row">
+      <HeadSidebar
+        activeNav={activeNav}
+        onNavigate={onNavigate}
+        pendingCount={pendingCount}
+        decisionCount={decisionCount}
+        mobileOpen={mobileNavOpen}
+        onMobileClose={onMobileClose}
+        collapsed={sidebarCollapsed}
+      />
+      <main className="flex min-w-0 flex-1 flex-col">
+        <HeadWorkspaceHeader
+          user={user}
+          activeNav={activeNav}
+          requests={requests}
+          searchQuery={searchQuery}
+          onSearchChange={onSearchChange}
+          onSearchSubmit={onSearchSubmit}
+          onRefresh={onRefresh}
+          loading={loading}
+          unreadCount={unreadCount}
+          onNavigate={onNavigate}
+          onLogout={onLogout}
+          onToggleNavigation={onToggleNavigation}
+        />
+        <div className="min-w-0 flex-1">{children}</div>
+        <HeadSharedFooter department={user?.department} />
+      </main>
+    </div>
+  );
+}
+
+function HeadDashboardHome({ user, displayName, pending, decisions, requests, approvedCount, rejectedCount, dashboardSummary, dashboardSummaryError, unreadNotificationCount, loading, loadError, searchQuery, onSearchChange, onSearchSubmit, onRefresh, onNavigate, onLogout, mobileNavOpen, sidebarCollapsed, onMobileToggle }) {
+  const summaryTotals = dashboardSummary?.totals || {};
+  const totalRequests = summaryTotals.totalRequests ?? pending.length + decisions.length;
   const approvalRate = totalRequests ? Math.round((approvedCount / totalRequests) * 100) : 0;
-  const visiblePending = pending.slice(0, 5);
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const matchingPending = normalizedSearch
+    ? pending.filter((request) => request.join(" ").toLowerCase().includes(normalizedSearch))
+    : pending;
+  const visiblePending = matchingPending.slice(0, 5);
   const visibleDecisions = decisions.slice(0, 5);
+  const [clockNow, setClockNow] = useState(() => new Date());
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const headerRef = useRef(null);
+  const searchResults = searchQuery.trim()
+    ? requests.filter((request) => {
+      const documents = [
+        ...(Array.isArray(request.documents) ? request.documents : []),
+        ...(Array.isArray(request.attachments) ? request.attachments : []),
+        request.printDocument,
+      ].filter(Boolean);
+      const documentText = documents.map((document) => (
+        typeof document === "string"
+          ? document
+          : `${document.originalName || ""} ${document.fileName || ""} ${document.documentNumber || ""}`
+      )).join(" ");
+      const searchableText = [
+        request.requestId,
+        request.requestedBy?.name,
+        request.requester?.name,
+        request.requester?.email,
+        request.department,
+        request.status,
+        request.purpose,
+        request.justification,
+        request.items?.map((line) => `${line.item?.name || ""} ${line.item?.assetId || ""}`).join(" "),
+        documentText,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return searchableText.includes(searchQuery.trim().toLowerCase());
+    }).slice(0, 6)
+    : [];
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockNow(new Date()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen && !profileOpen) return undefined;
+    const closeMenus = (event) => {
+      if (event.type === "keydown" && event.key === "Escape") {
+        setSearchOpen(false);
+        setProfileOpen(false);
+      } else if (event.type === "pointerdown" && !headerRef.current?.contains(event.target)) {
+        setSearchOpen(false);
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeMenus);
+    document.addEventListener("keydown", closeMenus);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenus);
+      document.removeEventListener("keydown", closeMenus);
+    };
+  }, [profileOpen, searchOpen]);
 
   return (
-    <div className="flex min-h-screen bg-[#f5f7fb] text-slate-900">
-      <HeadSidebar activeNav="Dashboard" onNavigate={onNavigate} onLogout={onLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={onMobileToggle} />
+    <div className="flex min-h-screen flex-col bg-gradient-to-br from-[#eef5ff] via-[#f7faff] to-[#e9f2ff] text-slate-900 lg:flex-row">
+      <HeadSidebar activeNav="Dashboard" onNavigate={onNavigate} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={onMobileToggle} collapsed={sidebarCollapsed} />
       <main className="min-w-0 flex-1">
-        <header className="sticky top-0 z-30 flex min-h-[76px] items-center justify-between border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-xl sm:px-6 lg:px-10">
-          <div className="flex min-w-0 items-center gap-3"><button type="button" onClick={onMobileToggle} className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 lg:hidden" aria-label="Open navigation"><Menu className="h-5 w-5" /></button><div className="min-w-0"><p className="hidden text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600 sm:block">Approval workspace</p><h1 className="truncate text-lg font-black tracking-tight text-slate-950 sm:text-xl">Good morning, {displayName.split(" ")[0]}</h1><p className="truncate text-xs text-slate-500">Your {user?.department || "department"} queue is ready for review.</p></div></div>
-          <div className="flex items-center gap-2 sm:gap-4"><div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 md:flex"><CalendarDays className="h-4 w-4 text-blue-600" />{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</div><button type="button" onClick={() => onNavigate("Notifications")} className="relative rounded-xl border border-slate-200 bg-white p-2.5 text-slate-600 shadow-sm hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700" aria-label="Open notifications"><Bell className="h-4 w-4" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><button type="button" onClick={() => onNavigate("Profile")} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 pr-3 shadow-sm hover:border-blue-200"><div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-lg bg-blue-700 text-xs font-black text-white">{getStoredHeadProfileAvatar() ? <img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /> : <span className="text-xs font-black text-white">{displayName.charAt(0)}</span>}</div><span className="hidden text-left sm:block"><span className="block text-xs font-bold text-slate-900">{displayName}</span><span className="block text-[10px] text-slate-500">Head approver</span></span><ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 sm:block" /></button></div>
+        <HeadWorkspaceHeader user={user} activeNav="Dashboard" requests={requests} searchQuery={searchQuery} onSearchChange={onSearchChange} onSearchSubmit={onSearchSubmit} onRefresh={onRefresh} loading={loading} unreadCount={unreadNotificationCount} onNavigate={onNavigate} onLogout={onLogout} onToggleNavigation={onMobileToggle} />
+        <header ref={headerRef} className="hidden">
+          <div className="flex min-w-0 items-center gap-3">
+            <button type="button" onClick={onMobileToggle} className="shrink-0 rounded-xl p-2 text-slate-500 transition hover:bg-slate-100 hover:text-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-label={sidebarCollapsed ? "Expand navigation" : "Toggle navigation"} title={sidebarCollapsed ? "Expand navigation" : "Toggle navigation"}><Menu className="h-5 w-5" /></button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-500"><span>Dashboard</span><ChevronRight className="h-3 w-3" aria-hidden="true" /><span className="text-slate-900">Dashboard</span></div>
+              <h1 className="mt-1 truncate text-xl font-black tracking-tight text-slate-950">Head Dashboard</h1>
+              <p className="truncate text-xs text-slate-500">Welcome back, {displayName} · {user?.department || "Department unavailable"}</p>
+            </div>
+          </div>
+
+          <div className="relative order-3 w-full xl:order-none xl:min-w-[220px] xl:max-w-[520px] xl:flex-1">
+            <form
+              className="relative"
+              role="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setSearchOpen(false);
+                onSearchSubmit();
+              }}
+            >
+              <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-blue-700" aria-hidden="true" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => {
+                  onSearchChange(event.target.value);
+                  setSearchOpen(true);
+                }}
+                onFocus={() => setSearchOpen(true)}
+                placeholder="Search requests, documents..."
+                aria-label="Search department requests and documents"
+                aria-expanded={searchOpen && Boolean(searchQuery.trim())}
+                aria-controls="head-dashboard-search-results"
+                className="h-11 w-full rounded-full border border-blue-100 bg-gradient-to-r from-[#f1f6ff] to-[#e9f1ff] pl-11 pr-24 text-xs font-medium text-slate-700 shadow-inner outline-none transition focus:border-blue-300 focus:ring-4 focus:ring-blue-100"
+              />
+              <button type="submit" className="absolute right-1 top-1 flex h-9 items-center rounded-full bg-blue-700 px-4 text-[10px] font-extrabold text-white shadow-sm transition hover:bg-blue-800">Search</button>
+            </form>
+            {searchOpen && searchQuery.trim() && (
+              <div id="head-dashboard-search-results" role="listbox" className="absolute left-0 right-0 top-[calc(100%+8px)] z-[70] overflow-hidden rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/15">
+                {searchResults.length ? searchResults.map((request) => (
+                  <button
+                    key={request._id}
+                    type="button"
+                    role="option"
+                    aria-selected="false"
+                    onClick={() => {
+                      onSearchChange(request.requestId || "");
+                      setSearchOpen(false);
+                      onSearchSubmit();
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <span className="min-w-0">
+                      <b className="block truncate text-xs text-slate-800">{request.requestId || "Department request"}</b>
+                      <small className="mt-0.5 block truncate text-[10px] text-slate-500">{request.requester?.name || request.requestedBy?.name || "Requester"} · {request.department || "Department"} · {request.items?.[0]?.item?.name || "Request details"}</small>
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+                  </button>
+                )) : (
+                  <p className="px-3 py-4 text-center text-xs text-slate-500">{loading ? "Loading department records..." : "No matching requests or documents found."}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <div className="hidden items-center gap-2.5 rounded-2xl border border-emerald-200 bg-white px-3 py-1.5 shadow-sm md:flex">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><Clock3 className="h-5 w-5" aria-hidden="true" /></span>
+              <span className="min-w-[5rem]">
+                <time dateTime={clockNow.toISOString()} className="block text-sm font-extrabold leading-5 text-slate-900">{clockNow.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>
+                <span className="block text-[10px] font-medium text-slate-500">{clockNow.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
+              </span>
+            </div>
+            <button type="button" onClick={onRefresh} disabled={loading} className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-wait disabled:opacity-60" aria-label="Refresh Head Dashboard data" title="Refresh live approval data">
+              <RefreshCw className={`h-5 w-5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => onNavigate("Notifications")} className="relative flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700" aria-label={unreadNotificationCount ? `Open notifications, ${unreadNotificationCount} unread` : "Open notifications"} title="Notifications">
+              <Bell className="h-5 w-5" aria-hidden="true" />
+              {unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[9px] font-bold text-white">{unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}</span>}
+            </button>
+            <div className="relative">
+              <button type="button" onClick={() => setProfileOpen((open) => !open)} className="flex h-11 items-center gap-2 rounded-2xl border border-slate-200 bg-white px-2 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-expanded={profileOpen} aria-haspopup="menu" aria-label={`${displayName}, Head approver account menu`}>
+                <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-emerald-50 text-xs font-black text-emerald-800 ring-1 ring-emerald-200">{getStoredHeadProfileAvatar() ? <img src={getStoredHeadProfileAvatar()} alt="" className="h-full w-full object-cover" /> : displayName.charAt(0)}</div>
+                <span className="hidden max-w-32 text-left sm:block"><span className="block truncate text-xs font-bold text-slate-900">{displayName}</span><span className="block text-[10px] text-slate-500">Head approver</span></span>
+                <ChevronDown className={`h-4 w-4 text-slate-500 transition-transform ${profileOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+              </button>
+              {profileOpen && (
+                <div role="menu" className="absolute right-0 top-full z-[70] mt-2 w-60 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-900/15">
+                  <div className="border-b border-slate-100 px-3 py-2"><p className="truncate text-xs font-bold text-slate-900">{displayName}</p><p className="mt-0.5 truncate text-[10px] text-slate-500">{user?.email || user?.department || "Head approver"}</p></div>
+                  <button type="button" role="menuitem" onClick={() => { setProfileOpen(false); onNavigate("Notifications"); }} className="mt-1 w-full rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-700">Notifications <span className="float-right rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">{unreadNotificationCount} unread</span></button>
+                  <button type="button" role="menuitem" onClick={() => { setProfileOpen(false); onNavigate("Profile"); }} className="w-full rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-blue-50 hover:text-blue-700">Profile</button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <div className="px-2 py-2">
+                    <p className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Language</p>
+                    <LanguageSwitcher compact className="w-full" />
+                  </div>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button type="button" role="menuitem" onClick={onLogout} className="w-full rounded-lg px-3 py-2.5 text-left text-xs font-semibold text-rose-700 transition hover:bg-rose-50">Log out</button>
+                </div>
+              )}
+            </div>
+          </div>
         </header>
         <div className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6 lg:p-10">
           {loading && <div className="flex items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs font-semibold text-blue-800" role="status"><span className="h-2 w-2 animate-pulse rounded-full bg-blue-600" />Syncing the live approval queue...</div>}
-          {loadError && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800" role="alert"><span>{loadError}</span><button type="button" onClick={() => window.location.reload()} className="rounded-lg bg-white px-3 py-2 font-bold shadow-sm hover:bg-red-100">Retry connection</button></div>}
-          <section className="relative overflow-hidden rounded-[28px] border border-blue-100 bg-gradient-to-br from-white via-blue-50 to-sky-100 px-5 py-6 text-slate-900 shadow-sm shadow-blue-100/70 sm:px-8 sm:py-8"><div className="absolute right-0 top-0 h-full w-1/2 bg-[radial-gradient(circle_at_70%_30%,rgba(59,130,246,0.14),transparent_60%)]" /><div className="relative flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between"><div className="max-w-2xl"><div className="mb-4 inline-flex items-center gap-2 rounded-full border border-blue-200 bg-white/80 px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-blue-800"><Bell className="h-3.5 w-3.5" /> Live department overview</div><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Keep approvals moving.</h2><p className="mt-2 max-w-xl text-sm leading-6 text-slate-600">Review the requests that need your decision, monitor outcomes, and keep your department aligned with the store workflow.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => onNavigate("Pending Requests")} className="inline-flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:-translate-y-0.5 hover:bg-blue-800"><ClipboardCheck className="h-4 w-4" /> Review queue <span className="rounded-md bg-white/20 px-1.5 py-0.5 text-[10px] text-white">{pending.length}</span></button><button type="button" onClick={() => onNavigate("Reports")} className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-xs font-extrabold text-blue-800 transition hover:bg-blue-50"><FileSpreadsheet className="h-4 w-4" /> Reports</button></div></div></section>
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><MetricTile label="Needs your review" value={pending.length} detail="Pending approvals" icon={Clock3} tone="amber" action={() => onNavigate("Pending Requests")} /><MetricTile label="Approved" value={approvedCount} detail={`${approvalRate}% of all decisions`} icon={CheckCircle2} tone="emerald" action={() => onNavigate("Approved Requests")} /><MetricTile label="Rejected" value={rejectedCount} detail="Recorded decisions" icon={XCircle} tone="rose" action={() => onNavigate("Rejected Requests")} /><MetricTile label="Total requests" value={totalRequests} detail="In your department queue" icon={FileText} tone="blue" action={() => onNavigate("All Requests")} /></section>
-          <section className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,0.75fr)]"><Panel title="Requests waiting for you" eyebrow="Priority queue" actionLabel="View all" onAction={() => onNavigate("Pending Requests")}>{visiblePending.length > 0 ? <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-xs"><thead><tr className="border-b border-slate-100 text-[10px] font-extrabold uppercase tracking-[0.12em] text-slate-400">{["Request", "Requester", "Material", "Qty", "Priority", "Action"].map((heading) => <th key={heading} className="px-3 py-3 first:pl-0">{heading}</th>)}</tr></thead><tbody>{visiblePending.map(([id, by, item, qty, date, priority]) => <tr key={id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50"><td className="px-3 py-4 pl-0"><span className="font-black text-slate-800">{id}</span><span className="mt-1 block text-[10px] text-slate-400">{date}</span></td><td className="px-3 py-4 font-semibold text-slate-700">{by}</td><td className="max-w-[180px] truncate px-3 py-4 text-slate-600">{item}</td><td className="px-3 py-4 font-bold text-slate-800">{qty}</td><td className="px-3 py-4"><Priority value={priority} /></td><td className="px-3 py-4"><div className="flex items-center gap-1"><button type="button" onClick={() => onDecision(id, "Approved")} className="rounded-lg p-2 text-emerald-700 hover:bg-emerald-50" aria-label={`Approve ${id}`}><Check className="h-4 w-4" /></button><button type="button" onClick={() => onDecision(id, "Rejected")} className="rounded-lg p-2 text-rose-700 hover:bg-rose-50" aria-label={`Reject ${id}`}><X className="h-4 w-4" /></button></div></td></tr>)}</tbody></table></div> : <EmptyState icon={CheckCircle2} title="Queue is clear" message="There are no pending requests in your department." actionLabel="View all requests" onAction={() => onNavigate("All Requests")} />}</Panel><Panel title="Decision health" eyebrow="Current queue"><div className="flex items-center gap-6 py-3"><StatusDonut approved={approvedCount} pending={pending.length} rejected={rejectedCount} /></div><div className="mt-4 border-t border-slate-100 pt-4"><div className="flex items-center justify-between text-xs"><span className="font-semibold text-slate-600">Approval rate</span><span className="font-black text-emerald-700">{approvalRate}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${approvalRate}%` }} /></div></div></Panel></section>
+          {loadError && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800" role="alert"><span>{loadError}</span><button type="button" onClick={onRefresh} className="rounded-lg bg-white px-3 py-2 font-bold shadow-sm hover:bg-red-100">Retry connection</button></div>}
+          {dashboardSummaryError && <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900" role="alert"><span>{dashboardSummaryError}</span><button type="button" onClick={onRefresh} className="rounded-lg bg-white px-3 py-2 font-bold shadow-sm hover:bg-amber-100">Retry summary</button></div>}
+          <section className="relative isolate min-h-[205px] overflow-hidden rounded-[28px] border border-white/50 bg-[#073875] shadow-xl shadow-blue-950/15 sm:min-h-[225px]">
+            <img src={headCampusImage} alt="" aria-hidden="true" className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_45%]" />
+            <div className="absolute inset-0 -z-10 bg-gradient-to-r from-[#052653]/95 via-[#073875]/75 to-[#073875]/20" />
+            <div className="flex min-h-[205px] flex-wrap items-center justify-between gap-5 px-5 py-6 text-white sm:min-h-[225px] sm:px-8 lg:px-10">
+              <div className="max-w-2xl">
+                <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-100">Live department overview · {user?.department || "Department unavailable"}</p>
+                <h2 className="mt-3 text-3xl font-black leading-tight tracking-tight sm:text-4xl">Smarter management.<br /><span className="font-serif italic text-amber-300">A stronger BDU.</span></h2>
+                <p className="mt-2 max-w-xl text-xs leading-5 text-blue-50 sm:text-sm">Review approvals, monitor outcomes, and keep your department’s requests moving with confidence.</p>
+              </div>
+              <button type="button" onClick={() => onNavigate("Pending Requests")} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-3 text-xs font-extrabold text-blue-900 shadow-lg transition hover:-translate-y-0.5 hover:bg-blue-50">
+                <ClipboardCheck className="h-4 w-4" /> Open approval queue <span className="rounded-md bg-blue-100 px-2 py-1 text-[10px] text-blue-800">{pending.length}</span>
+              </button>
+            </div>
+          </section>
+          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <MetricTile label="Total Requests" value={loading && !dashboardSummary ? "…" : totalRequests} detail="Department request records" icon={FileText} tone="blue" action={() => onNavigate("All Requests")} />
+            <MetricTile label="Approved" value={loading && !dashboardSummary ? "…" : summaryTotals.approved ?? approvedCount} detail={`${approvalRate}% of department requests`} icon={CheckCircle2} tone="emerald" action={() => onNavigate("Approved Requests")} />
+            <MetricTile label="Pending" value={loading && !dashboardSummary ? "…" : pending.length} detail="Awaiting your decision" icon={Clock3} tone="amber" action={() => onNavigate("Pending Requests")} />
+            <MetricTile label="Rejected" value={loading && !dashboardSummary ? "…" : rejectedCount} detail="Head approval decisions" icon={XCircle} tone="rose" action={() => onNavigate("Rejected Requests")} />
+            <MetricTile label="Department employees" value={loading && !dashboardSummary ? "…" : summaryTotals.employeeCount ?? 0} detail="Active department directory" icon={UserRound} tone="blue" action={() => onNavigate("Request Tracking")} />
+            <MetricTile label="Requests today" value={loading && !dashboardSummary ? "…" : summaryTotals.todayRequests ?? 0} detail="Submitted since midnight" icon={CalendarDays} tone="amber" action={() => onNavigate("All Requests")} />
+            <MetricTile label="Transactions this month" value={loading && !dashboardSummary ? "…" : summaryTotals.transactions ?? 0} detail="Recorded department issues" icon={Package} tone="emerald" action={() => onNavigate("Request Tracking")} />
+            <MetricTile label="Documents this month" value={loading && !dashboardSummary ? "…" : summaryTotals.documents ?? 0} detail="Uploaded workflow documents" icon={FileSpreadsheet} tone="rose" action={() => onNavigate("All Requests")} />
+          </section>
+          <section className="overflow-hidden rounded-[28px] border border-blue-100 bg-white/95 p-4 shadow-lg shadow-blue-900/5 sm:p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Bell className="h-5 w-5" /></span>
+                <div><h2 className="text-base font-black tracking-tight text-slate-950">Open approvals</h2><p className="text-[10px] text-slate-500">{pending.length} request{pending.length === 1 ? "" : "s"} awaiting your review</p></div>
+              </div>
+              <div className="flex items-center gap-2">
+                {searchQuery && <button type="button" onClick={() => onSearchChange("")} className="rounded-lg border border-slate-200 px-3 py-2 text-[10px] font-bold text-slate-600 transition hover:bg-slate-50">Clear filter</button>}
+                <button type="button" onClick={() => onNavigate("Pending Requests")} className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-2 text-[10px] font-bold text-white transition hover:bg-blue-800">Review queue <ChevronRight className="h-3.5 w-3.5" /></button>
+              </div>
+            </div>
+            <SmartCopilotPanel currentUser={{ ...user, role: "Head" }} telemetryMetrics={{ pending: pending.length, approved: approvedCount, rejected: rejectedCount }} realtimeEventCount={decisions.length} onAction={() => onNavigate("Pending Requests")} />
+          </section>
+          <section className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,0.75fr)]">
+            <Panel title="Requests waiting for you" eyebrow="Priority queue" actionLabel="View all" onAction={() => onNavigate("Pending Requests")}>
+              {visiblePending.length > 0 ? <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-xs"><thead><tr className="border-b border-slate-100 text-[10px] font-extrabold uppercase tracking-[0.12em] text-slate-400">{["Request", "Requester", "Material", "Qty", "Priority", "Action"].map((heading) => <th key={heading} className="px-3 py-3 first:pl-0">{heading}</th>)}</tr></thead><tbody>{visiblePending.map(([id, by, item, qty, date, priority]) => <tr key={id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50"><td className="px-3 py-4 pl-0"><span className="font-black text-slate-800">{id}</span><span className="mt-1 block text-[10px] text-slate-400">{date}</span></td><td className="px-3 py-4 font-semibold text-slate-700">{by}</td><td className="max-w-[180px] truncate px-3 py-4 text-slate-600">{item}</td><td className="px-3 py-4 font-bold text-slate-800">{qty}</td><td className="px-3 py-4"><Priority value={priority} /></td><td className="px-3 py-4"><button type="button" onClick={() => onNavigate("Pending Requests")} className="inline-flex items-center gap-1 rounded-lg border border-violet-200 px-3 py-2 text-[10px] font-bold text-violet-700 hover:bg-violet-50" aria-label={`Review ${id}`}><Eye className="h-3.5 w-3.5" />Review</button></td></tr>)}</tbody></table></div> : <EmptyState icon={CheckCircle2} title="Queue is clear" message="There are no pending requests in your department." actionLabel="View all requests" onAction={() => onNavigate("All Requests")} />}
+            </Panel>
+            <Panel title="Decision health" eyebrow="Current queue"><div className="flex items-center gap-6 py-3"><StatusDonut approved={approvedCount} pending={pending.length} rejected={rejectedCount} /></div><div className="mt-4 border-t border-slate-100 pt-4"><div className="flex items-center justify-between text-xs"><span className="font-semibold text-slate-600">Approval rate</span><span className="font-black text-emerald-700">{approvalRate}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${approvalRate}%` }} /></div></div></Panel>
+          </section>
           <section className="grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)_minmax(240px,0.65fr)]"><Panel title="Five-week pulse" eyebrow="Request trend"><TrendChart requests={requests} /></Panel><Panel title="Recent decisions" eyebrow="Latest activity" actionLabel="See all" onAction={() => onNavigate("All Requests")}>{visibleDecisions.length > 0 ? <div className="space-y-1">{visibleDecisions.map(([id, decision, item, date]) => <div key={id} className="flex items-center justify-between gap-3 rounded-xl px-2 py-3 hover:bg-slate-50"><div className="min-w-0"><p className="truncate text-xs font-black text-slate-800">{id}</p><p className="mt-1 truncate text-[10px] text-slate-500">{item} · {date}</p></div><Decision value={decision} /></div>)}</div> : <EmptyState icon={FileText} title="No decisions yet" message="Completed approvals and rejections will appear here." />}</Panel><Panel title="Next step" eyebrow="Quick action"><div className="space-y-2"><QuickAction icon={ClipboardCheck} label="Review pending" count={pending.length} onClick={() => onNavigate("Pending Requests")} tone="amber" /><QuickAction icon={FileSpreadsheet} label="Open reports" onClick={() => onNavigate("Reports")} tone="blue" /><QuickAction icon={UserRound} label="View profile" onClick={() => onNavigate("Profile")} tone="slate" /></div></Panel></section>
-          <SmartCopilotPanel currentUser={{ ...user, role: "Head" }} telemetryMetrics={{ pending: pending.length, approved: approvedCount, rejected: rejectedCount }} realtimeEventCount={decisions.length} onAction={() => onNavigate("Pending Requests")} /><HeadSharedFooter department={user?.department} />
+          <Panel title="Department activity" eyebrow="Database audit trail" actionLabel="Request tracking" onAction={() => onNavigate("Request Tracking")}>
+            {dashboardSummary?.recentActivity?.length ? <div className="divide-y divide-slate-100">{dashboardSummary.recentActivity.slice(0, 6).map((activity) => <article key={activity._id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"><div className="min-w-0"><p className="truncate text-xs font-bold text-slate-800">{String(activity.action || "Department update").replaceAll(".", " ").replaceAll("_", " ")}</p><p className="mt-1 truncate text-[10px] text-slate-500">{activity.description || activity.entity || "Workflow activity"}{activity.actor?.name ? ` · ${activity.actor.name}` : ""}</p></div><time className="shrink-0 text-[9px] text-slate-400">{activity.createdAt ? new Date(activity.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "Recently"}</time></article>)}</div> : <EmptyState icon={Clock3} title="No recent activity" message={loading ? "Loading department audit events." : "Department workflow activity will appear here when recorded."} />}
+          </Panel>
+          <HeadSharedFooter department={user?.department} />
         </div>
       </main>
     </div>
@@ -2454,8 +2710,23 @@ function HeadDashboardHome({ user, displayName, pending, decisions, requests, ap
 }
 
 function MetricTile({ label, value, detail, icon: Icon, tone, action }) {
-  const tones = { amber: "bg-amber-50 text-amber-700 ring-amber-100", emerald: "bg-emerald-50 text-emerald-700 ring-emerald-100", rose: "bg-rose-50 text-rose-700 ring-rose-100", blue: "bg-blue-50 text-blue-700 ring-blue-100" };
-  return <button type="button" onClick={action} className="group rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold text-slate-500">{label}</p><p className="mt-3 text-3xl font-black tracking-tight text-slate-950">{value}</p><p className="mt-1 text-[11px] text-slate-500">{detail}</p></div><span className={`flex h-10 w-10 items-center justify-center rounded-xl ring-1 ${tones[tone]}`}><Icon className="h-5 w-5" /></span></div><span className="mt-4 block text-[10px] font-extrabold text-slate-400 transition group-hover:text-blue-600">Open details <ChevronRight className="ml-1 inline h-3 w-3" /></span></button>;
+  const tones = {
+    amber: { border: "border-amber-200", icon: "bg-gradient-to-br from-amber-400 to-orange-500", detail: "text-amber-700" },
+    emerald: { border: "border-emerald-200", icon: "bg-gradient-to-br from-emerald-500 to-green-600", detail: "text-emerald-700" },
+    rose: { border: "border-violet-200", icon: "bg-gradient-to-br from-violet-500 to-purple-600", detail: "text-violet-700" },
+    blue: { border: "border-blue-200", icon: "bg-gradient-to-br from-sky-500 to-blue-700", detail: "text-blue-700" },
+  };
+  const style = tones[tone] || tones.blue;
+  return <button type="button" onClick={action} className={`group relative flex min-h-32 items-center justify-between gap-4 overflow-hidden rounded-[24px] border ${style.border} bg-gradient-to-br from-white via-white to-blue-50/60 p-5 text-left shadow-md shadow-blue-900/5 transition duration-200 hover:-translate-y-1 hover:shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500`}>
+    <span className="pointer-events-none absolute -bottom-12 -right-8 h-32 w-32 rounded-full bg-blue-100/35 transition-transform duration-300 group-hover:scale-125" aria-hidden="true" />
+    <span className="relative min-w-0">
+      <span className="block text-[10px] font-extrabold uppercase tracking-[0.12em] text-slate-500">{label}</span>
+      <span className="mt-2 block text-3xl font-black tracking-tight text-slate-950">{value}</span>
+      <span className={`mt-1 block text-[10px] font-bold ${style.detail}`}>{detail}</span>
+      <span className="mt-3 block text-[9px] font-semibold text-slate-400">Live department data</span>
+    </span>
+    <span className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-white shadow-lg ${style.icon}`}><Icon className="h-6 w-6" aria-hidden="true" /></span>
+  </button>;
 }
 
 function Panel({ title, eyebrow, actionLabel, onAction, children }) {
@@ -2475,69 +2746,241 @@ export default function HeadDashboard() {
   const { user, logout, login } = useAuth();
   const navigate = useNavigate();
   const [activeNav, setActiveNavState] = useState("Dashboard");
-  const setActiveNav = (nextNav) => {
-    setActiveNavState(nextNav);
-  };
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [notificationPage, setNotificationPage] = useState(1);
   const [pending, setPending] = useState([]);
   const [decisions, setDecisions] = useState([]);
   const [requests, setRequests] = useState([]);
+  const [departmentDashboard, setDepartmentDashboard] = useState(null);
+  const [departmentDashboardError, setDepartmentDashboardError] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const loadVersion = useRef(0);
   const displayName = user?.name || "Dr. Melese";
+  const {
+    notifications: headNotifications,
+    unreadCount: unreadNotificationCount,
+    pagination: notificationPagination,
+    loading: notificationsLoading,
+    error: notificationsError,
+    refresh: refreshNotifications,
+    markRead: markNotificationRead,
+    markAllRead: markAllNotificationsRead,
+  } = useNotifications({ page: notificationPage, limit: 25 });
+  const toggleNavigation = () => {
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      setSidebarCollapsed((collapsed) => !collapsed);
+      return;
+    }
+    setMobileNavOpen((open) => !open);
+  };
+
+  const loadDashboardData = useCallback(async () => {
+    if (!user) return;
+    const currentVersion = ++loadVersion.current;
+    const [requestResult, dashboardResult] = await Promise.allSettled([
+      Promise.all([getHeadRequests(), getHeadRequestHistory()]),
+      dashboardService.headDepartment(),
+    ]);
+    if (currentVersion !== loadVersion.current) return;
+
+    if (requestResult.status === "fulfilled") {
+      const [queueResponse, historyResponse] = requestResult.value;
+      const pendingRequests = queueResponse.data?.data || [];
+      const historyRequests = historyResponse.data?.data || [];
+      const allRequests = [...new Map(
+        [...historyRequests, ...pendingRequests].map((request) => [request._id || request.requestId, request]),
+      ).values()];
+      setRequests(allRequests);
+      setPending(pendingRequests.map(mapRequestForDashboard));
+      setDecisions(allRequests.filter((request) => ![REQUEST_STATUS.PENDING_HEAD_APPROVAL, "Pending Head Approval"].includes(request.status)).map(mapDecisionForDashboard));
+      setLoadError("");
+    } else {
+      setLoadError(requestResult.reason.response?.data?.message || "Live approval data is unavailable.");
+    }
+
+    if (dashboardResult.status === "fulfilled") {
+      setDepartmentDashboard(dashboardResult.value.data?.data || null);
+      setDepartmentDashboardError("");
+    } else {
+      setDepartmentDashboard(null);
+      setDepartmentDashboardError(dashboardResult.reason.response?.data?.message || "Department dashboard summary is unavailable.");
+    }
+    setLoading(false);
+  }, [user]);
 
   useEffect(() => {
-    let isCurrent = true;
-    const loadRequests = async () => {
-      if (!user) return;
+    const timer = window.setTimeout(() => {
+      void loadDashboardData();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      loadVersion.current += 1;
+    };
+  }, [loadDashboardData]);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    let inactiveSince = document.visibilityState === "hidden" ? Date.now() : null;
+
+    const refreshAfterIdle = () => {
+      if (document.visibilityState === "hidden") {
+        inactiveSince = Date.now();
+        return;
+      }
+      if (inactiveSince === null || Date.now() - inactiveSince < 30_000) {
+        inactiveSince = null;
+        return;
+      }
+
+      inactiveSince = null;
       setLoading(true);
       setLoadError("");
-      try {
-        const response = await getHeadRequests();
-        if (!isCurrent) return;
-        const requests = response.data?.data || [];
-        setRequests(requests);
-        setPending(requests.filter((request) => request.status === REQUEST_STATUS.PENDING_HEAD_APPROVAL).map(mapRequestForDashboard));
-        setDecisions(requests.filter((request) => request.status !== REQUEST_STATUS.PENDING_HEAD_APPROVAL).map(mapDecisionForDashboard));
-      } catch (error) {
-        if (isCurrent) setLoadError(error.response?.data?.message || "Live approval data is unavailable.");
-      } finally {
-        if (isCurrent) setLoading(false);
-      }
+      setDepartmentDashboardError("");
+      void loadDashboardData();
+      void refreshNotifications().catch(() => {});
     };
-    loadRequests();
+    const markInactive = () => {
+      inactiveSince = Date.now();
+    };
+
+    document.addEventListener("visibilitychange", refreshAfterIdle);
+    window.addEventListener("blur", markInactive);
+    window.addEventListener("focus", refreshAfterIdle);
     return () => {
-      isCurrent = false;
+      document.removeEventListener("visibilitychange", refreshAfterIdle);
+      window.removeEventListener("blur", markInactive);
+      window.removeEventListener("focus", refreshAfterIdle);
     };
-  }, [user]);
+  }, [user, loadDashboardData, refreshNotifications]);
+
+  const refreshDashboardData = async () => {
+    setLoading(true);
+    setLoadError("");
+    setDepartmentDashboardError("");
+    await Promise.allSettled([loadDashboardData(), refreshNotifications()]);
+  };
+
+  const setActiveNav = (nextNav) => {
+    if (nextNav === "Smart Chat") {
+      openSmartChatWorkspace();
+      return;
+    }
+    setActiveNavState(nextNav);
+    if (nextNav === "Profile") return;
+    if (nextNav === "Notifications") {
+      setNotificationPage(1);
+      void refreshNotifications().catch(() => {});
+      return;
+    }
+    void refreshDashboardData();
+  };
 
   const handleLogout = () => {
     logout();
     navigate("/login");
   };
-  const handleDecision = async (requestId, status = "Approved", approvedQuantities = {}) => {
+  const handleDecision = async (requestId, status = "Approved", approvedQuantities = {}, rejectionReason = "", comments = "") => {
     try {
-      const response = await decideRequest(requestId, status, undefined, approvedQuantities);
+      const response = await decideRequest(requestId, status, rejectionReason, approvedQuantities, comments);
       const updatedRequest = response.data?.data;
       setPending((items) => items.filter(([id]) => id !== requestId));
       if (updatedRequest) setRequests((items) => items.map((request) => request._id === requestId ? updatedRequest : request));
-      if (updatedRequest) setDecisions((items) => [mapDecisionForDashboard(updatedRequest), ...items].slice(0, 5));
+      if (updatedRequest) setDecisions((items) => [mapDecisionForDashboard(updatedRequest), ...items.filter(([id]) => id !== requestId)].slice(0, 5));
+      void refreshDashboardData();
       return true;
     } catch (error) {
       setLoadError(error.response?.data?.message || "The decision could not be saved.");
       return false;
     }
   };
-  const approvedCount = decisions.filter((decision) => decision[1] === "Approved").length;
+  const approvedCount = requests.filter(isHeadApprovedRequest).length;
   const rejectedCount = decisions.filter((decision) => decision[1] === "Rejected").length;
+
+  if (activeNav !== "Dashboard") {
+    let workspace;
+    switch (activeNav) {
+      case "Request Tracking":
+        workspace = <MaterialRequestTracking />;
+        break;
+      case "All Requests":
+        workspace = <HeadAllRequestsWorkspace key={searchQuery} requests={requests} department={user?.department} initialSearch={searchQuery} loading={loading} error={loadError} onRefresh={refreshDashboardData} />;
+        break;
+      case "Approved Requests":
+        workspace = <HeadApprovedRequestsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} />;
+        break;
+      case "Rejected Requests":
+        workspace = <HeadRejectedRequestsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} />;
+        break;
+      case "Reports":
+        workspace = <HeadReportsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} />;
+        break;
+      case "Stock Edit Approvals":
+        workspace = <InventoryAdjustmentWorkflow embedded />;
+        break;
+      case "Loss Reports":
+        workspace = <MaterialLossReportsPage embedded />;
+        break;
+      case "Profile":
+        workspace = <HeadProfileImageSettingsWorkspace user={user} department={user?.department} onUserRefresh={login} />;
+        break;
+      case "Notifications":
+        workspace = <HeadNotificationsWorkspace notifications={headNotifications} unreadCount={unreadNotificationCount} pagination={notificationPagination} loading={notificationsLoading} error={notificationsError} onRefresh={refreshNotifications} onPageChange={setNotificationPage} onMarkRead={markNotificationRead} onMarkAllRead={markAllNotificationsRead} department={user?.department} />;
+        break;
+      case "Pending Requests":
+        workspace = <HeadPendingRequestsWorkspace requests={requests} onDecision={handleDecision} department={user?.department} loading={loading} error={loadError} />;
+        break;
+      default:
+        workspace = null;
+    }
+
+    return (
+      <HeadWorkspaceLayout
+        user={user}
+        activeNav={activeNav}
+        pendingCount={pending.length}
+        decisionCount={decisions.length}
+        mobileNavOpen={mobileNavOpen}
+        onMobileClose={() => setMobileNavOpen(false)}
+        onToggleNavigation={toggleNavigation}
+        sidebarCollapsed={sidebarCollapsed}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onSearchSubmit={() => setActiveNav("All Requests")}
+        onRefresh={refreshDashboardData}
+        loading={loading || notificationsLoading}
+        unreadCount={unreadNotificationCount}
+        requests={requests}
+        onNavigate={setActiveNav}
+        onLogout={handleLogout}
+      >
+        {workspace}
+      </HeadWorkspaceLayout>
+    );
+  }
+
+  if (activeNav === "Request Tracking") {
+    return (
+      <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1">
+          <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Material Request Tracking</h1><p className="text-[11px] text-slate-500">Authorized request history and department-level statistics</p></div></header>
+          <MaterialRequestTracking />
+          <HeadSharedFooter department={user?.department} />
+        </main>
+      </div>
+    );
+  }
 
   if (activeNav === "All Requests") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">All Requests</h1><p className="text-[11px] text-slate-500">Department request history and approval outcomes</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadAllRequestsWorkspace requests={requests} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">All Requests</h1><p className="text-[11px] text-slate-500">Department request history and approval outcomes</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadAllRequestsWorkspace key={searchQuery} requests={requests} department={user?.department} initialSearch={searchQuery} loading={loading} error={loadError} onRefresh={refreshDashboardData} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2545,8 +2988,8 @@ export default function HeadDashboard() {
   if (activeNav === "Approved Requests") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Approved Requests</h1><p className="text-[11px] text-slate-500">Approved records for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadApprovedRequestsWorkspace requests={requests} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Approved Requests</h1><p className="text-[11px] text-slate-500">Approved records for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadApprovedRequestsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2554,8 +2997,8 @@ export default function HeadDashboard() {
   if (activeNav === "Rejected Requests") {
     return (
       <div className="flex min-h-screen bg-[#fffafa] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#4b1724]">Rejected Requests</h1><p className="text-[11px] text-slate-500">Recorded Head decisions for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadRejectedRequestsWorkspace requests={requests} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#4b1724]">Rejected Requests</h1><p className="text-[11px] text-slate-500">Recorded Head decisions for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadRejectedRequestsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2563,8 +3006,8 @@ export default function HeadDashboard() {
   if (activeNav === "Reports") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Department Reports</h1><p className="text-[11px] text-slate-500">Live approval and material reporting for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadReportsWorkspace requests={requests} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Department Reports</h1><p className="text-[11px] text-slate-500">Live approval and material reporting for {user?.department || "your department"}</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadReportsWorkspace requests={requests} department={user?.department} loading={loading} error={loadError} onRefresh={refreshDashboardData} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2572,7 +3015,7 @@ export default function HeadDashboard() {
   if (activeNav === "Stock Edit Approvals") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} />
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
         <main className="min-w-0 flex-1">
           <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div className="flex items-center gap-3"><button type="button" onClick={() => setMobileNavOpen((value) => !value)} className="rounded-lg p-1.5 hover:bg-slate-100 lg:hidden" aria-label="Open navigation"><Menu className="h-5 w-5" /></button><div><h1 className="text-xl font-extrabold text-[#2b2050]">Stock Edit Approvals</h1><p className="text-[11px] text-slate-500">Review inventory change requests for {user?.department || 'your department'}</p></div></div></header>
           <InventoryAdjustmentWorkflow embedded />
@@ -2585,7 +3028,7 @@ export default function HeadDashboard() {
   if (activeNav === "Loss Reports") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} />
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
         <main className="min-w-0 flex-1">
           <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8">
             <div className="flex items-center gap-3"><button type="button" onClick={() => setMobileNavOpen((value) => !value)} className="rounded-lg p-1.5 hover:bg-slate-100 lg:hidden" aria-label="Open navigation"><Menu className="h-5 w-5" /></button><div><h1 className="text-xl font-extrabold text-[#2b2050]">Loss Reports</h1><p className="text-[11px] text-slate-500">Department loss investigations and review status</p></div></div>
@@ -2601,8 +3044,8 @@ export default function HeadDashboard() {
   if (activeNav === "Profile") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Head Profile</h1><p className="text-[11px] text-slate-500">Identity, approval scope, and account preferences</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadProfileImageSettingsWorkspace user={user} department={user?.department} onUserRefresh={login} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Head Profile</h1><p className="text-[11px] text-slate-500">Identity, approval scope, and account preferences</p></div>        <div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{user?.profilePhoto ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={user.profilePhoto} alt={`${displayName} profile`} className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadProfileImageSettingsWorkspace user={user} department={user?.department} onUserRefresh={login} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2610,8 +3053,8 @@ export default function HeadDashboard() {
   if (activeNav === "Notifications") {
     return (
       <div className="flex min-h-screen bg-[#f7faff] text-slate-800">
-        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} />
-        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Notifications</h1><p className="text-[11px] text-slate-500">Automatic approval workflow events</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg p-1.5 hover:bg-slate-100" aria-label="Open notifications"><Bell className="h-5 w-5" />{pending.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">{pending.length}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadNotificationsWorkspace requests={requests} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
+        <main className="min-w-0 flex-1"><header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8"><div><h1 className="text-xl font-extrabold text-[#2b2050]">Notifications</h1><p className="text-[11px] text-slate-500">Automatic approval workflow events</p></div><div className="flex items-center gap-4"><span className="text-[10px] font-bold text-slate-500">{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span><button type="button" onClick={() => { setNotificationPage(1); void refreshNotifications().catch(() => {}); }} disabled={notificationsLoading} className="relative rounded-lg p-1.5 hover:bg-slate-100 disabled:opacity-50" aria-label="Refresh notifications"><RefreshCw className={`h-5 w-5 ${notificationsLoading ? "animate-spin" : ""}`} />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button><div className="flex items-center gap-2 border-l border-slate-200 pl-4">{getStoredHeadProfileAvatar() ? <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200"><img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" /></div> : <CircleUserRound className="h-8 w-8 text-violet-700" />}<div className="hidden text-left text-[10px] sm:block"><b>{displayName}</b><p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p></div></div></div></header><HeadNotificationsWorkspace notifications={headNotifications} unreadCount={unreadNotificationCount} pagination={notificationPagination} loading={notificationsLoading} error={notificationsError} onRefresh={refreshNotifications} onPageChange={setNotificationPage} onMarkRead={markNotificationRead} onMarkAllRead={markAllNotificationsRead} department={user?.department} /><HeadSharedFooter department={user?.department} /></main>
       </div>
     );
   }
@@ -2619,92 +3062,21 @@ export default function HeadDashboard() {
   if (activeNav === "Pending Requests") {
     return (
       <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-        <aside className="hidden w-48 shrink-0 flex-col bg-[#281b4d] text-white lg:flex">
-          <div className="flex items-center gap-3 border-b border-white/15 px-3 py-4">
-            <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white p-1">
-              <img
-                src={bduLogo}
-                alt="BDU Logo"
-                className="h-full w-full object-contain"
-              />
-            </div>
-            <div>
-              <p className="text-[11px] font-bold">BDU Smart Store</p>
-              <p className="text-[10px] text-purple-100">Management System</p>
-            </div>
-          </div>
-          <nav className="flex-1 space-y-1 px-2 py-5">
-            {navItems.map(([label, Icon]) => (
-              <button
-                key={label}
-                type="button"
-                onClick={() => setActiveNav(label)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-[11px] font-semibold ${activeNav === label ? "bg-[#7134c5] text-white shadow-sm" : "text-purple-50 hover:bg-white/10"}`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {label}
-                {label === "Pending Requests" && (
-                  <span className="ml-auto rounded-full bg-[#8c4ee0] px-2 py-0.5 text-[10px]">
-                    {pending.length}
-                  </span>
-                )}
-              </button>
-            ))}
-          </nav>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="mx-3 mb-5 flex items-center gap-3 border-t border-white/15 px-2 pt-5 text-[11px] font-semibold text-white hover:text-purple-200"
-          >
-            <LogOut className="h-4 w-4" />
-            Logout
-          </button>
-        </aside>
+        <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
         <main className="min-w-0 flex-1">
-          <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8">
-            <div className="flex items-center gap-4">
-              <Menu className="h-5 w-5" />
-              <div>
-                <h1 className="text-xl font-extrabold text-[#2b2050]">
-                  Pending Requests
-                </h1>
-                <p className="text-[11px] text-slate-500">
-                  Welcome back, {displayName}!
-                </p>
+          <header className="flex min-h-[72px] items-center justify-between gap-4 border-b border-slate-200 bg-white px-5 lg:px-8">
+            <div className="flex min-w-0 items-center gap-3">
+              <button type="button" onClick={toggleNavigation} className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden" aria-label="Open navigation"><Menu className="h-5 w-5" /></button>
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-blue-700">{user?.department || "Department unavailable"}</p>
+                <h1 className="truncate text-xl font-extrabold text-[#2b2050]">Pending Requests</h1>
+                <p className="truncate text-[11px] text-slate-500">Welcome back, {displayName}.</p>
               </div>
             </div>
-            <div className="flex items-center gap-5">
-              <div className="hidden items-center gap-2 text-[10px] sm:flex">
-                <CalendarDays className="h-4 w-4" />
-                <b>May 11, 2025</b>
-                <span className="text-slate-400">Sunday</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveNav("Notifications")}
-                className="relative rounded-lg p-1.5 hover:bg-slate-100"
-                aria-label="Notifications"
-              >
-                <Bell className="h-5 w-5" />
-                {pending.length > 0 && (
-                  <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[9px] font-black text-white">
-                    {pending.length}
-                  </span>
-                )}
-              </button>
-              <div className="flex items-center gap-2 border-l border-slate-200 pl-4">
-                {getStoredHeadProfileAvatar() ? (
-                  <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-violet-100 ring-1 ring-violet-200">
-                    <img src={getStoredHeadProfileAvatar()} alt="Profile" className="h-full w-full object-cover" />
-                  </div>
-                ) : (
-                  <CircleUserRound className="h-8 w-8 text-violet-700" />
-                )}
-                <div className="hidden text-left text-[10px] sm:block">
-                  <b>{displayName}</b>
-                  <p className="text-slate-500">Head · {user?.department || "Department unavailable"}</p>
-                </div>
-              </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <time className="hidden text-xs font-semibold text-slate-500 sm:block">{new Date().toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}</time>
+              <button type="button" onClick={refreshDashboardData} disabled={loading} className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-50" aria-label="Refresh pending requests" title="Refresh live requests"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
+              <button type="button" onClick={() => setActiveNav("Notifications")} className="relative rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50" aria-label={unreadNotificationCount ? `Notifications, ${unreadNotificationCount} unread` : "Notifications"}><Bell className="h-4 w-4" />{unreadNotificationCount > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-500 px-1 text-center text-[9px] font-black text-white">{unreadNotificationCount}</span>}</button>
             </div>
           </header>
           <HeadPendingRequestsWorkspace requests={requests} onDecision={handleDecision} department={user?.department} loading={loading} error={loadError} />
@@ -2715,12 +3087,12 @@ export default function HeadDashboard() {
   }
 
   if (activeNav === "Dashboard") {
-    return <HeadDashboardHome user={user} displayName={displayName} pending={pending} decisions={decisions} requests={requests} approvedCount={approvedCount} rejectedCount={rejectedCount} loading={loading} loadError={loadError} onDecision={handleDecision} onNavigate={setActiveNav} onLogout={handleLogout} mobileNavOpen={mobileNavOpen} onMobileToggle={() => setMobileNavOpen((value) => !value)} />;
+    return <HeadDashboardHome user={user} displayName={displayName} pending={pending} decisions={decisions} requests={requests} approvedCount={approvedCount} rejectedCount={rejectedCount} dashboardSummary={departmentDashboard} dashboardSummaryError={departmentDashboardError} unreadNotificationCount={unreadNotificationCount} loading={loading} loadError={loadError} searchQuery={searchQuery} onSearchChange={setSearchQuery} onSearchSubmit={() => setActiveNav("All Requests")} onRefresh={refreshDashboardData} onNavigate={setActiveNav} onLogout={handleLogout} mobileNavOpen={mobileNavOpen} sidebarCollapsed={sidebarCollapsed} onMobileToggle={toggleNavigation} />;
   }
 
   return (
     <div className="flex min-h-screen bg-[#fbfaff] text-slate-800">
-      <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} />
+      <HeadSidebar activeNav={activeNav} onNavigate={setActiveNav} onLogout={handleLogout} department={user?.department} pendingCount={pending.length} decisionCount={decisions.length} mobileOpen={mobileNavOpen} onMobileClose={() => setMobileNavOpen(false)} onToggleCollapse={toggleNavigation} collapsed={sidebarCollapsed} />
       <main className="min-w-0 flex-1">
         <header className="flex h-[72px] items-center justify-between border-b border-slate-200 bg-white px-5 lg:px-8">
           <div className="flex items-center gap-4">
@@ -2788,11 +3160,29 @@ export default function HeadDashboard() {
                 <div className="absolute right-0 top-12 z-20 w-44 rounded-xl border border-slate-200 bg-white p-2 text-xs shadow-xl">
                   <button
                     type="button"
-                    onClick={() => setActiveNav("Profile")}
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setActiveNav("Notifications");
+                    }}
                     className="w-full rounded-lg px-3 py-2 text-left hover:bg-slate-50"
                   >
-                    View profile
+                    Notifications
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setActiveNav("Profile");
+                    }}
+                    className="w-full rounded-lg px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    Profile
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <div className="px-2 py-2">
+                    <p className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">Language</p>
+                    <LanguageSwitcher compact className="w-full" />
+                  </div>
                   <button
                     type="button"
                     onClick={handleLogout}

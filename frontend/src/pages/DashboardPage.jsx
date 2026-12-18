@@ -27,7 +27,7 @@ export default function DashboardPage() {
   if (role === 'clerk') dashboardView = <div className="clerk-dashboard-page"><ClerkDashboard /></div>;
   if (role === 'admin') dashboardView = <AdminWorkspace />;
   if (dashboardView) return <>
-    <SmartOperationsLauncher role={assistantRole} />
+    <SmartOperationsLauncher key={`${assistantRole}-${user?._id || user?.id || ''}`} role={assistantRole} currentUser={user} />
     {dashboardView}
   </>;
 

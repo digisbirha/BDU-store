@@ -23,6 +23,23 @@ export const REQUEST_STATUSES = Object.freeze({
   CANCELLED: 'cancelled',
 });
 
+export const REQUEST_WORKFLOW_STATUSES = Object.freeze({
+  PENDING_HEAD_APPROVAL: 'Pending Head Approval',
+  REJECTED_BY_HEAD: 'Rejected by Head',
+  PENDING_PROPERTY_ADMIN_AUTHORIZATION: 'Pending Property Admin Authorization',
+  REJECTED_BY_PROPERTY_ADMIN: 'Rejected by Property Admin',
+  PENDING_CLERK_PRINTING: 'Pending Clerk Printing',
+  PENDING_STOREKEEPER_PROCESSING: 'Pending Storekeeper Processing',
+  PARTIALLY_ISSUED: 'Partially Issued',
+  FULLY_ISSUED: 'Fully Issued',
+  COMPLETED: 'Completed',
+});
+
+export const ALL_REQUEST_STATUSES = Object.freeze([
+  ...Object.values(REQUEST_STATUSES),
+  ...Object.values(REQUEST_WORKFLOW_STATUSES),
+]);
+
 export const ASSET_STATUSES = Object.freeze({
   AVAILABLE: 'available',
   RESERVED: 'reserved',
@@ -53,4 +70,12 @@ export const LOST_ASSET_STATUSES = Object.freeze({
   CLOSED: 'closed',
 });
 
-export default { USER_STATUSES, REQUEST_STATUSES, ASSET_STATUSES, ASSET_CONDITIONS, LOST_ASSET_STATUSES };
+export default {
+  USER_STATUSES,
+  REQUEST_STATUSES,
+  REQUEST_WORKFLOW_STATUSES,
+  ALL_REQUEST_STATUSES,
+  ASSET_STATUSES,
+  ASSET_CONDITIONS,
+  LOST_ASSET_STATUSES,
+};

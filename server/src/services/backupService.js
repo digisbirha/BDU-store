@@ -1,13 +1,16 @@
 import fs from 'fs-extra';
 import path from 'path';
 import crypto from 'crypto';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { fileURLToPath } from 'node:url';
 import BackupMetadata from '../models/BackupMetadata.js';
+import { assertBackupAdministrator } from './backupAuthorization.js';
+import { resolveMongoTool } from './mongoTools.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
-const BACKUP_DIR = path.join(process.cwd(), 'server', 'backups');
+const BACKUP_DIR = fileURLToPath(new URL('../../backups/', import.meta.url));
 const BACKUP_METADATA_FILE = '.backup-metadata.json';
 
 // Ensure backup directory exists and is secure
@@ -23,15 +26,26 @@ const calculateChecksum = async (filePath) => {
   });
 };
 
+const directorySize = async (directory) => {
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  const sizes = await Promise.all(entries.map(async (entry) => {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) return directorySize(entryPath);
+    if (entry.isFile()) return (await fs.stat(entryPath)).size;
+    return 0;
+  }));
+  return sizes.reduce((total, size) => total + size, 0);
+};
+
 export const createBackup = async (user, options = {}) => {
   const backupType = options.backupType || 'MANUAL';
   const backupName = `backup_${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const backupPath = path.join(BACKUP_DIR, backupName);
 
   try {
-    // Ensure user is admin
-    if (user.role !== 'ADMIN') {
-      throw Object.assign(new Error('Only administrators can create backups.'), { statusCode: 403 });
+    assertBackupAdministrator(user);
+    if (options.compressed || options.encrypted) {
+      throw Object.assign(new Error('This backup provider does not support compression or encryption. Create an uncompressed, unencrypted backup.'), { statusCode: 400 });
     }
 
     // Create backup directory
@@ -41,13 +55,12 @@ export const createBackup = async (user, options = {}) => {
     const dbName = new URL(mongoUri).pathname.slice(1) || 'bdu_store';
     const dumpPath = path.join(backupPath, 'dump');
 
-    // Execute mongodump to backup the database
-    const mongoCmd = `mongodump --uri "${mongoUri}" --out "${dumpPath}" --verbose`;
-    await execAsync(mongoCmd, { maxBuffer: 50 * 1024 * 1024 });
+    await execFileAsync(resolveMongoTool('mongodump'), ['--uri', mongoUri, '--out', dumpPath, '--verbose'], {
+      maxBuffer: 50 * 1024 * 1024,
+      windowsHide: true,
+    });
 
-    // Get total backup size
-    const stats = await fs.stat(backupPath);
-    const size = (await fs.walk(backupPath)).reduce((sum) => sum + 1, 0) * 1024; // Approximate
+    const size = await directorySize(backupPath);
 
     // Calculate checksum for integrity verification
     const metadataFile = path.join(backupPath, BACKUP_METADATA_FILE);
@@ -67,8 +80,8 @@ export const createBackup = async (user, options = {}) => {
       backupPath,
       backupType,
       size,
-      compressed: options.compressed ?? true,
-      encrypted: options.encrypted ?? true,
+      compressed: false,
+      encrypted: false,
       createdBy: user._id,
       expiresAt: new Date(Date.now() + (options.retentionDays || 30) * 24 * 60 * 60 * 1000),
       retentionDays: options.retentionDays || 30,
@@ -80,6 +93,12 @@ export const createBackup = async (user, options = {}) => {
     // Clean up on failure
     if (await fs.pathExists(backupPath)) {
       await fs.remove(backupPath);
+    }
+    if (error.code === 'ENOENT') {
+      throw Object.assign(new Error('MongoDB Database Tools (mongodump) could not be found. Install the tools or set MONGODUMP_PATH, then restart the API.'), { statusCode: 424 });
+    }
+    if (error.code === 1 && /mongodump/i.test(error.message || '')) {
+      throw Object.assign(new Error('Backup creation could not run mongodump. Install MongoDB Database Tools, ensure mongodump is on the API PATH, and confirm the API can connect to MongoDB.'), { statusCode: 424 });
     }
     throw error;
   }
@@ -136,9 +155,7 @@ export const verifyBackup = async (backupId) => {
 };
 
 export const listBackups = async (user, filters = {}) => {
-  if (user.role !== 'ADMIN') {
-    throw Object.assign(new Error('Only administrators can list backups.'), { statusCode: 403 });
-  }
+  assertBackupAdministrator(user);
 
   const query = {};
   if (filters.verificationStatus) query.verificationStatus = filters.verificationStatus;
@@ -148,9 +165,7 @@ export const listBackups = async (user, filters = {}) => {
 };
 
 export const deleteBackup = async (backupId, user) => {
-  if (user.role !== 'ADMIN') {
-    throw Object.assign(new Error('Only administrators can delete backups.'), { statusCode: 403 });
-  }
+  assertBackupAdministrator(user);
 
   const metadata = await BackupMetadata.findById(backupId);
   if (!metadata) throw Object.assign(new Error('Backup not found.'), { statusCode: 404 });
@@ -170,9 +185,7 @@ export const deleteBackup = async (backupId, user) => {
 };
 
 export const getBackupDetails = async (backupId, user) => {
-  if (user.role !== 'ADMIN') {
-    throw Object.assign(new Error('Only administrators can view backups.'), { statusCode: 403 });
-  }
+  assertBackupAdministrator(user);
 
   const metadata = await BackupMetadata.findById(backupId).populate('createdBy', 'name email').lean();
   if (!metadata) throw Object.assign(new Error('Backup not found.'), { statusCode: 404 });

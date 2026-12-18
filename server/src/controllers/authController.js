@@ -1,4 +1,5 @@
 import User from '../models/User.js';
+import SystemSetting from '../models/SystemSetting.js';
 import crypto from 'crypto';
 import bcryptjs from 'bcryptjs';
 import nodemailer from 'nodemailer';
@@ -7,6 +8,8 @@ import { ROLES } from '../config/roles.js';
 import { USER_STATUSES } from '../constants/statuses.js';
 import { getAuthCookieDurationMs, signAuthToken } from '../config/auth.js';
 import { getSystemSetting } from '../services/systemSettingsService.js';
+import { getEthiopianPhoneVariants, normalizeEthiopianPhone, validateEthiopianPhone } from '../../../shared/ethiopianPhone.js';
+import { isValidProfilePhoto } from '../utils/profilePhoto.js';
 
 const resetResponse = 'If an active university account matches that email, password reset instructions have been sent.';
 const AUTH_COOKIE = 'token';
@@ -40,20 +43,26 @@ const getAuthCookieOptions = (maxAgeMs = null) => ({
 });
 
 const sendResetEmail = async (user, rawToken, language = 'en') => {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) {
+  const configuredEmail = (await SystemSetting.findOne({ key: 'email' }).lean())?.value || {};
+  const host = configuredEmail.host || process.env.SMTP_HOST;
+  const username = configuredEmail.username || process.env.SMTP_USER;
+  const password = configuredEmail.password || process.env.SMTP_PASS || process.env.SMTP_PASSWORD;
+  if ((!configuredEmail.enabled && !process.env.SMTP_HOST) || !host || !username || !password) {
     throw new Error('Password reset email is not configured.');
   }
 
+  const port = Number(configuredEmail.port || process.env.SMTP_PORT || 587);
   const transport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
+    host,
+    port,
+    secure: configuredEmail.encryption === 'SSL/TLS' || configuredEmail.secure === true || process.env.SMTP_SECURE === 'true' || port === 465,
+    auth: { user: username, pass: password },
   });
-  const resetUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${rawToken}`;
+  const resetUrl = `${getClientUrl()}/reset-password?token=${rawToken}`;
   const isAmharic = language === 'am';
   await transport.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    from: configuredEmail.fromEmail || process.env.SMTP_FROM || username,
+    replyTo: configuredEmail.replyTo || undefined,
     to: user.email,
     subject: isAmharic ? 'የBDU Smart Store የይለፍ ቃል ማስጀመሪያ' : 'BDU Smart Store password reset',
     text: isAmharic
@@ -85,6 +94,8 @@ const sendTokenResponse = (user, statusCode, res) => {
         _id: user._id,
         name: user.name,
         email: user.email,
+        phone: user.phone || '',
+        profilePhoto: user.profilePhoto || '',
         role: user.role,
         department: user.department,
         permissions: user.permissions,
@@ -241,13 +252,18 @@ export const requestPasswordReset = async (req, res) => {
         await sendResetEmail(user, rawToken, req.language);
       } catch (emailError) {
         const allowDevelopmentResetLink = process.env.ALLOW_DEVELOPMENT_RESET_LINK === 'true';
-        if (process.env.NODE_ENV === 'production' && !allowDevelopmentResetLink) throw emailError;
+        if (process.env.NODE_ENV === 'production' && !allowDevelopmentResetLink) {
+          user.passwordResetTokenHash = undefined;
+          user.passwordResetExpires = undefined;
+          await user.save({ validateBeforeSave: false });
+          throw emailError;
+        }
 
         console.warn('[BDU Smart Store] SMTP is not configured. Returning a development-only reset link.');
         return res.status(200).json({
           success: true,
           message: 'Development reset link created. Configure SMTP before using password recovery in production.',
-          resetUrl: `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${rawToken}`,
+          resetUrl: `${getClientUrl()}/reset-password?token=${rawToken}`,
         });
       }
     }
@@ -319,14 +335,88 @@ export const updateMe = async (req, res) => {
   try {
     const name = req.body.name?.trim();
     const email = req.body.email?.trim().toLowerCase();
-    const phone = req.body.phone?.trim() || '';
-    const profilePhoto = typeof req.body.profilePhoto === 'string' ? req.body.profilePhoto : '';
+    const phone = normalizeEthiopianPhone(req.body.phone);
+    const department = typeof req.body.department === 'string' ? req.body.department.trim() : '';
+    const isProfileCompleted = req.body.isProfileCompleted === true;
     if (!name || name.length < 2 || !email) return res.status(400).json({ success: false, message: 'A valid name and email are required.' });
+    const phoneError = validateEthiopianPhone(req.body.phone);
+    if (phoneError) return res.status(400).json({ success: false, message: phoneError });
     if (phone.length > 40) return res.status(400).json({ success: false, message: 'Phone number must be 40 characters or fewer.' });
-    if (profilePhoto && (!profilePhoto.startsWith('data:image/') || profilePhoto.length > 2800000)) return res.status(400).json({ success: false, message: 'Profile photo must be a valid image smaller than 2 MB.' });
+    if (req.body.profilePhoto !== undefined) {
+      if (typeof req.body.profilePhoto !== 'string') {
+        return res.status(400).json({ success: false, message: 'Profile photo must be an image data URL.' });
+      }
+      if (req.body.profilePhoto && !isValidProfilePhoto(req.body.profilePhoto)) {
+        return res.status(400).json({ success: false, message: 'Profile photo must be a valid PNG, JPEG, or WebP image no larger than 2 MB.' });
+      }
+    }
     const duplicate = await User.exists({ email, _id: { $ne: req.user._id } });
     if (duplicate) return res.status(409).json({ success: false, message: 'That email address is already in use.' });
-    const user = await User.findByIdAndUpdate(req.user._id, { $set: { name, email, phone, profilePhoto } }, { returnDocument: 'after', runValidators: true }).select('-password');
+    if (phone && await User.exists({ phone: { $in: getEthiopianPhoneVariants(phone) }, _id: { $ne: req.user._id } })) {
+      return res.status(409).json({ success: false, message: 'That phone number is already in use by another account.' });
+    }
+    if (isProfileCompleted && !department) return res.status(400).json({ success: false, message: 'Select your department to complete your profile.' });
+    const updates = { name, email, phone };
+    if (typeof req.body.campus === 'string') updates.campus = req.body.campus.trim();
+    if (typeof req.body.profilePhoto === 'string') updates.profilePhoto = req.body.profilePhoto;
+    if (department) updates.department = department;
+    if (isProfileCompleted) updates.isProfileCompleted = true;
+
+    const requesterProfile = req.body.requesterProfile;
+    if (requesterProfile !== undefined) {
+      if (!requesterProfile || typeof requesterProfile !== 'object' || Array.isArray(requesterProfile)) {
+        return res.status(400).json({ success: false, message: 'Requester profile details must be an object.' });
+      }
+
+      const { username, alternateEmail, birthDate, gender, language } = requesterProfile;
+      if (username !== undefined) {
+        if (typeof username !== 'string' || username.trim().length > 80) return res.status(400).json({ success: false, message: 'Username must be 80 characters or fewer.' });
+        updates['requesterProfile.username'] = username.trim();
+      }
+      if (alternateEmail !== undefined) {
+        if (typeof alternateEmail !== 'string') return res.status(400).json({ success: false, message: 'Alternate email must be text.' });
+        const normalizedAlternateEmail = alternateEmail.trim().toLowerCase();
+        if (normalizedAlternateEmail && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedAlternateEmail) || normalizedAlternateEmail.length > 254)) {
+          return res.status(400).json({ success: false, message: 'Enter a valid alternate email address.' });
+        }
+        updates['requesterProfile.alternateEmail'] = normalizedAlternateEmail;
+      }
+      if (birthDate !== undefined) {
+        if (birthDate !== null && birthDate !== '' && typeof birthDate !== 'string') {
+          return res.status(400).json({ success: false, message: 'Birth date must be a date string.' });
+        }
+        const parsedBirthDate = birthDate ? new Date(birthDate) : null;
+        if (birthDate && (Number.isNaN(parsedBirthDate.getTime()) || parsedBirthDate > new Date())) {
+          return res.status(400).json({ success: false, message: 'Birth date must be a valid date in the past.' });
+        }
+        updates['requesterProfile.birthDate'] = parsedBirthDate;
+      }
+      if (gender !== undefined) {
+        if (!['', 'Female', 'Male', 'Other'].includes(gender)) return res.status(400).json({ success: false, message: 'Choose a valid gender option.' });
+        updates['requesterProfile.gender'] = gender;
+      }
+      if (language !== undefined) {
+        if (!['English', 'Amharic'].includes(language)) return res.status(400).json({ success: false, message: 'Choose English or Amharic.' });
+        updates['requesterProfile.language'] = language;
+      }
+    }
+
+    const notificationPreferences = req.body.notificationPreferences;
+    if (notificationPreferences !== undefined) {
+      if (!notificationPreferences || typeof notificationPreferences !== 'object' || Array.isArray(notificationPreferences)) {
+        return res.status(400).json({ success: false, message: 'Notification preferences must be an object.' });
+      }
+
+      for (const field of ['email', 'inApp', 'weeklyDigest', 'profileVisible']) {
+        if (notificationPreferences[field] === undefined) continue;
+        if (typeof notificationPreferences[field] !== 'boolean') {
+          return res.status(400).json({ success: false, message: 'Notification preferences must be boolean values.' });
+        }
+        updates[`notificationPreferences.${field}`] = notificationPreferences[field];
+      }
+    }
+
+    const user = await User.findByIdAndUpdate(req.user._id, { $set: updates }, { returnDocument: 'after', runValidators: true }).select('-password');
     res.json({ success: true, data: user });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: 'That email address is already in use.' });
@@ -344,7 +434,7 @@ export const changePassword = async (req, res) => {
     user.passwordChangedAt = new Date();
     user.sessionVersion = (user.sessionVersion || 0) + 1;
     await user.save();
-    res.json({ success: true, message: 'Password changed successfully.' });
+    sendTokenResponse(user, 200, res);
   } catch (error) {
     res.status(500).json({ success: false, message: 'Password could not be changed.' });
   }

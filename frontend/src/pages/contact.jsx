@@ -5,6 +5,8 @@ import { useDarkMode } from '../hooks/useDarkMode';
 import SharedHeader from '../components/SharedHeader';
 import NewsletterSignup from '../components/NewsletterSignup';
 import bduLogo from '../assets/logo.png';
+import { normalizeEthiopianPhone, validateEthiopianPhone } from '../../../shared/ethiopianPhone.js';
+import { Headphones, Mail, MapPin, MessageSquare, Phone, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 
 const Contact = () => {
   const { darkMode } = useDarkMode();
@@ -56,6 +58,13 @@ const Contact = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const phoneError = validateEthiopianPhone(formData.phone, { required: source === 'Login' });
+    if (phoneError) {
+      setSubmitMessage(phoneError);
+      setSubmitStatus('error');
+      return;
+    }
+
     const requiredFields = source === 'Login'
       ? ['name', 'email', 'department', 'employeeId', 'usernamePreference', 'sex', 'phone', 'requestedRole', 'message']
       : ['name', 'email', 'subject', 'message'];
@@ -72,7 +81,7 @@ const Contact = () => {
     setRequestReference('');
     setDeliveryStatus(null);
     try {
-      const response = await api.post('/support', { ...formData, subject: formData.subject || 'Account activation request', source, priority });
+      const response = await api.post('/support', { ...formData, phone: normalizeEthiopianPhone(formData.phone), subject: formData.subject || 'Account activation request', source, priority });
       setSubmitMessage(response.data.message || 'Your request was saved successfully.');
       setSubmitStatus('success');
       setRequestReference(response.data.data?.id || '');
@@ -92,48 +101,73 @@ const Contact = () => {
     <div className={`public-page min-h-screen ${darkMode ? 'bg-[#07111f] text-white' : 'bg-[#f5faff] text-slate-900'}`}>
       <SharedHeader />
 
-      <div className="px-8 py-12">
-        <div className="max-w-7xl mx-auto space-y-10">
+      <main className={darkMode ? 'bg-[#07111f]' : 'bg-[#f3f7fb]'}>
+        <div className="mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6 sm:py-14 lg:px-8">
+
+          <section className="grid gap-6 border-b border-slate-200 pb-8 sm:pb-10 lg:grid-cols-[1fr_auto] lg:items-end">
+            <div className="max-w-3xl">
+              <p className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-extrabold uppercase tracking-[0.16em] ${darkMode ? 'border-blue-300/30 bg-blue-300/10 text-blue-200' : 'border-blue-200 bg-blue-50 text-[#0b4f8a]'}`}>
+                <Headphones size={14} aria-hidden="true" /> BDU Smart Store Support
+              </p>
+              <h1 className={`mt-4 text-4xl font-black leading-[1.06] sm:text-5xl ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>
+                {source === 'Login' ? 'Request your account access.' : 'Let’s solve it together.'}
+              </h1>
+              <p className={`mt-4 max-w-2xl text-base leading-7 sm:text-lg ${darkMode ? 'text-[#a7c9e3]' : 'text-slate-600'}`}>
+                {source === 'Login'
+                  ? 'Share your university details and requested role. The system administrator will review your activation request.'
+                  : 'Reach the university store support team or send a tracked message. Your request will be recorded for follow-up.'}
+              </p>
+            </div>
+            <div className={`flex items-center gap-3 rounded-lg border p-4 lg:min-w-56 ${darkMode ? 'border-slate-700 bg-[#0d1f35]' : 'border-slate-200 bg-white'}`}>
+              <span className={`flex h-10 w-10 items-center justify-center rounded-lg ${darkMode ? 'bg-emerald-300/10 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>
+                <ShieldCheck size={20} aria-hidden="true" />
+              </span>
+              <div>
+                <p className={`text-[10px] font-extrabold uppercase tracking-[0.14em] ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>Support channel</p>
+                <p className={`mt-1 text-xs font-bold ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>Tracked and accountable</p>
+              </div>
+            </div>
+          </section>
           
           {/* Contact Info Header Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-100 border-slate-300'} border p-5 rounded-xl flex items-center gap-4`}>
-              <div className={`p-3 ${darkMode ? 'bg-[#5aaee8]/15 text-[#8dccf2]' : 'bg-blue-100 text-blue-600'} rounded-lg text-xl`}>📍</div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} flex items-center gap-4 rounded-lg border p-4 shadow-sm`}>
+              <div className={`rounded-lg p-3 ${darkMode ? 'bg-[#5aaee8]/15 text-[#8dccf2]' : 'bg-blue-50 text-blue-700'}`}><MapPin size={20} aria-hidden="true" /></div>
               <div>
-                <p className={`text-xs ${darkMode ? 'text-[#8dccf2]' : 'text-slate-600'}`}>Visit Us</p>
-                <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Bahir Dar University, Ethiopia</p>
+                <p className={`text-[10px] font-extrabold uppercase tracking-[0.12em] ${darkMode ? 'text-[#8dccf2]' : 'text-slate-500'}`}>Visit us</p>
+                <p className={`mt-1 text-sm font-bold ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>Bahir Dar University</p>
               </div>
             </div>
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-100 border-slate-300'} border p-5 rounded-xl flex items-center gap-4`}>
-              <div className={`p-3 ${darkMode ? 'bg-[#d4af37]/15 text-[#f0d778]' : 'bg-emerald-100 text-emerald-600'} rounded-lg text-xl`}>📞</div>
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} flex items-center gap-4 rounded-lg border p-4 shadow-sm`}>
+              <div className={`rounded-lg p-3 ${darkMode ? 'bg-[#d4af37]/15 text-[#f0d778]' : 'bg-emerald-50 text-emerald-700'}`}><Phone size={20} aria-hidden="true" /></div>
               <div>
-                <p className={`text-xs ${darkMode ? 'text-[#8dccf2]' : 'text-slate-600'}`}>Call Us</p>
-                <a href="tel:+251583209653" className={`text-sm font-semibold hover:underline ${darkMode ? 'text-white' : 'text-slate-900'}`}>+251 58 320 9653</a>
+                <p className={`text-[10px] font-extrabold uppercase tracking-[0.12em] ${darkMode ? 'text-[#8dccf2]' : 'text-slate-500'}`}>Call us</p>
+                <a href="tel:+251583209653" className={`mt-1 block text-sm font-bold hover:underline ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>+251 58 320 9653</a>
               </div>
             </div>
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-100 border-slate-300'} border p-5 rounded-xl flex items-center gap-4`}>
-              <div className={`p-3 ${darkMode ? 'bg-[#d4af37]/15 text-[#f0d778]' : 'bg-purple-100 text-purple-600'} rounded-lg text-xl`}>✉️</div>
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} flex items-center gap-4 rounded-lg border p-4 shadow-sm`}>
+              <div className={`rounded-lg p-3 ${darkMode ? 'bg-[#d4af37]/15 text-[#f0d778]' : 'bg-amber-50 text-amber-700'}`}><Mail size={20} aria-hidden="true" /></div>
               <div>
-                <p className={`text-xs ${darkMode ? 'text-[#8dccf2]' : 'text-slate-600'}`}>Email Us</p>
-                <a href="mailto:it.support@bdu.edu.et" className={`text-sm font-semibold hover:underline ${darkMode ? 'text-white' : 'text-slate-900'}`}>it.support@bdu.edu.et</a>
+                <p className={`text-[10px] font-extrabold uppercase tracking-[0.12em] ${darkMode ? 'text-[#8dccf2]' : 'text-slate-500'}`}>Email us</p>
+                <a href="mailto:it.support@bdu.edu.et" className={`mt-1 block break-all text-sm font-bold hover:underline ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>it.support@bdu.edu.et</a>
               </div>
             </div>
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-100 border-slate-300'} border p-5 rounded-xl flex items-center gap-4`}>
-              <div className={`p-3 ${darkMode ? 'bg-[#d4af37]/15 text-[#f0d778]' : 'bg-amber-100 text-amber-600'} rounded-lg text-xl`}>💬</div>
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} flex items-center gap-4 rounded-lg border p-4 shadow-sm`}>
+              <div className={`rounded-lg p-3 ${darkMode ? 'bg-[#5aaee8]/15 text-[#8dccf2]' : 'bg-cyan-50 text-cyan-800'}`}><MessageSquare size={20} aria-hidden="true" /></div>
               <div>
-                <p className={`text-xs ${darkMode ? 'text-[#8dccf2]' : 'text-slate-600'}`}>Live Chat</p>
-                <p className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Support requests are logged by the system</p>
+                <p className={`text-[10px] font-extrabold uppercase tracking-[0.12em] ${darkMode ? 'text-[#8dccf2]' : 'text-slate-500'}`}>Tracked support</p>
+                <p className={`mt-1 text-sm font-bold ${darkMode ? 'text-white' : 'text-[#082c4d]'}`}>Messages receive a reference</p>
               </div>
             </div>
           </div>
 
           {/* Contact Form & Map Section */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1.08fr_0.92fr] lg:gap-8">
             
             {/* Message Form */}
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-50 border-slate-300'} border p-8 rounded-2xl space-y-6`}>
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} space-y-6 rounded-xl border p-5 shadow-sm sm:p-8`}>
               <h2 className={`text-xl font-bold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
-                <span className="text-blue-500 text-lg">📤</span> {source === 'Login' ? 'Request BDU Smart Store Account Activation' : 'Contact the System Administrator'}
+                <Send className="h-5 w-5 text-[#0b4f8a]" aria-hidden="true" /> {source === 'Login' ? 'Request BDU Smart Store Account Activation' : 'Contact the System Administrator'}
               </h2>
               <p className={`text-sm ${darkMode ? 'text-[#a7c9e3]' : 'text-slate-600'}`}>
                 {source === 'Login'
@@ -179,7 +213,7 @@ const Contact = () => {
                     </label>
                     <label className={`text-xs font-semibold ${darkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       Phone number
-                      <input type="tel" name="phone" placeholder="Your phone number" value={formData.phone} onChange={handleInputChange} className={`mt-1.5 w-full ${darkMode ? 'bg-slate-800/50 border-slate-700/60 text-white placeholder-slate-500' : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'} border rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:border-blue-500`} required />
+                      <input type="tel" name="phone" placeholder="+251912345678 or 0912345678" value={formData.phone} onChange={handleInputChange} className={`mt-1.5 w-full ${darkMode ? 'bg-slate-800/50 border-slate-700/60 text-white placeholder-slate-500' : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'} border rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:border-blue-500`} />
                     </label>
                     <label className={`text-xs font-semibold ${darkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       Requested system role
@@ -226,19 +260,19 @@ const Contact = () => {
                   disabled={isSubmitting}
                   className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold px-6 py-3 rounded-lg text-sm flex items-center gap-2 transition-all shadow-md shadow-blue-600/30"
                 >
-                  {isSubmitting ? 'Submitting...' : source === 'Login' ? 'Submit Activation Request' : 'Send Message'} <span>📨</span>
+                  {isSubmitting ? 'Submitting...' : source === 'Login' ? 'Submit Activation Request' : 'Send Message'} <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
               </form>
               <div className={`flex items-center justify-between gap-3 border-t pt-4 text-xs ${darkMode ? 'border-[#294967] text-[#a7c9e3]' : 'border-slate-200 text-slate-600'}`}>
-                <span>Connection: {systemStatus === 'connected' ? 'Support API connected' : systemStatus === 'degraded' ? 'Database degraded' : systemStatus === 'offline' ? 'API unavailable' : 'Checking API'}</span>
-                <button type="button" onClick={checkSystemStatus} className="font-semibold text-blue-600 hover:underline">Check again</button>
+                  <span className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 ${systemStatus === 'connected' ? 'border-emerald-200 bg-emerald-50/80 text-emerald-800' : systemStatus === 'degraded' ? 'border-amber-200 bg-amber-50/80 text-amber-800' : systemStatus === 'offline' ? 'border-red-200 bg-red-50/80 text-red-700' : 'border-sky-200 bg-sky-50/80 text-sky-800'}`}><span className={`h-2 w-2 rounded-full ${systemStatus === 'connected' ? 'bg-emerald-500' : systemStatus === 'degraded' ? 'bg-amber-500' : systemStatus === 'offline' ? 'bg-red-500' : 'bg-sky-500'}`} />Connection: {systemStatus === 'connected' ? 'Support API connected' : systemStatus === 'degraded' ? 'Database degraded' : systemStatus === 'offline' ? 'API unavailable' : 'Checking API'}</span>
+                <button type="button" onClick={checkSystemStatus} className="inline-flex items-center gap-1.5 font-semibold text-blue-600 hover:underline"><RefreshCw size={13} aria-hidden="true" />Check again</button>
               </div>
             </div>
 
             {/* GPS Location Section */}
-            <div className={`${darkMode ? 'bg-[#0d1f35] border-[#416581]' : 'bg-slate-50 border-slate-300'} border p-6 rounded-2xl flex flex-col justify-between space-y-4`}>
+            <div className={`${darkMode ? 'bg-[#0d1f35] border-slate-700' : 'bg-white border-slate-200'} flex flex-col justify-between space-y-4 rounded-xl border p-5 shadow-sm sm:p-6`}>
               <h2 className={`text-xl font-bold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
-                <span className="text-blue-500 text-lg">📍</span> Find Us
+                <MapPin className="h-5 w-5 text-[#0b4f8a]" aria-hidden="true" /> Find Us
               </h2>
 
               <div className={`${darkMode ? 'border-[#294967] bg-[#07111f]/70' : 'border-blue-100 bg-white'} rounded-xl border px-4 py-3`}>
@@ -291,7 +325,7 @@ const Contact = () => {
             </div>
           </div>
         </div>
-      </div>
+      </main>
 
       <footer id="contact" className="border-t border-[#d4af37]/40 bg-[#003366] py-12 text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

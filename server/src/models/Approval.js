@@ -16,6 +16,10 @@ const approvalSchema = new mongoose.Schema(
       type: String,
       required: true
     },
+    department: String,
+    action: { type: String, enum: ['approve', 'reject', 'authorize', 'print'], trim: true },
+    previousStatus: String,
+    newStatus: String,
     status: {
       type: String,
       enum: ['pending', 'approved', 'rejected'],
@@ -29,5 +33,7 @@ const approvalSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+approvalSchema.index({ request: 1, approvalDate: -1 });
 
 export default mongoose.model('Approval', approvalSchema);

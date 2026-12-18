@@ -1,5 +1,5 @@
 import express from 'express';
-import { getAllUsers, getUser, getUserActivity, resetUserPassword, createUser, getDepartmentUsers, getStorekeepers, updateUserRole, approveUser, rejectUser, updateUserStatus, deleteUser } from '../controllers/userController.js';
+import { getAllUsers, getUser, getUserActivity, resetUserPassword, createUser, bulkCreateUsers, getDepartmentUsers, getStorekeepers, updateUserRole, approveUser, rejectUser, updateUserStatus, deleteUser } from '../controllers/userController.js';
 import { protect, requireAnyPermission, requirePermission } from '../middleware/authMiddleware.js';
 import { roleMiddleware } from '../middleware/roleMiddleware.js';
 import { ROLES } from '../config/roles.js';
@@ -14,6 +14,7 @@ router.use(roleMiddleware(ROLES.ADMIN), requirePermission('user.manage'));
 
 router.get('/', getAllUsers);
 router.post('/', createUser);
+router.post('/bulk', bulkCreateUsers);
 router.get('/:userId', getUser);
 router.get('/:userId/activity', getUserActivity);
 router.post('/:userId/approve', approveUser);

@@ -8,6 +8,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import api from '../../services/api';
+import authService from '../../services/authService';
 
 function getInitials(name) {
   const trimmed = (name || '').trim();
@@ -27,11 +28,7 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
     email: user?.email || '',
   });
   const [avatar, setAvatar] = useState(() => {
-    try {
-      return localStorage.getItem('headProfileAvatar') || '';
-    } catch {
-      return '';
-    }
+    return user?.profilePhoto || '';
   });
   const [passwords, setPasswords] = useState({
     currentPassword: '',
@@ -43,33 +40,55 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
   const [saving, setSaving] = useState('');
 
   const initials = getInitials(profile.name || user?.name || 'Head');
+  const accountStatus = user?.status || (user?.isActive ? 'active' : 'suspended');
+  const accountStatusLabel = accountStatus.charAt(0).toUpperCase() + accountStatus.slice(1);
+  const isAccountActive = user?.isActive === true && accountStatus === 'active';
 
   const updateAvatar = (event) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
 
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please select an image file.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      setError('Choose a PNG, JPEG, or WebP image.');
       setNotice('');
+      input.value = '';
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
       setError('Profile images must be 2 MB or smaller.');
       setNotice('');
+      input.value = '';
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
-      const image = String(reader.result);
-      setAvatar(image);
-      try {
-        localStorage.setItem('headProfileAvatar', image);
-      } catch {
-        // Ignore storage failures in restricted environments.
+    reader.onerror = () => {
+      setError('The selected image could not be read. Please choose another file.');
+      input.value = '';
+    };
+    reader.onload = async () => {
+      const image = String(reader.result || '');
+      if (!image.startsWith('data:image/')) {
+        setError('The selected file is not a valid image.');
+        input.value = '';
+        return;
       }
+
+      setSaving('photo');
       setError('');
-      setNotice('Profile image updated on this device.');
+      setNotice('');
+      try {
+        const updatedUser = await authService.updateProfilePhoto(user, image);
+        onUserRefresh?.(updatedUser);
+        setAvatar(updatedUser.profilePhoto || '');
+        setNotice('Profile image saved to your account.');
+      } catch (requestError) {
+        setError(requestError.response?.data?.message || requestError.message || 'Profile image could not be saved.');
+      } finally {
+        setSaving('');
+        input.value = '';
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -81,10 +100,9 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
     setError('');
 
     try {
-      const response = await api.patch('/auth/me', profile);
-      if (onUserRefresh) {
-        onUserRefresh(response.data.data);
-      }
+      const response = await api.patch('/auth/me', { ...profile, phone: user?.phone || '' });
+      onUserRefresh?.(response.data.data);
+      setProfile({ name: response.data.data.name, email: response.data.data.email });
       setNotice('Profile information updated successfully.');
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'Profile information could not be updated.');
@@ -106,10 +124,11 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
     setSaving('password');
 
     try {
-      await api.patch('/auth/change-password', {
+      const response = await api.patch('/auth/change-password', {
         currentPassword: passwords.currentPassword,
         newPassword: passwords.newPassword,
       });
+      if (response.data?.user) onUserRefresh?.(response.data.user, response.data.token);
       setPasswords({ currentPassword: '', newPassword: '', confirmPassword: '' });
       setNotice('Password changed successfully.');
     } catch (requestError) {
@@ -142,8 +161,8 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-700">
-              Active account
+            <span className={`rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.12em] ${isAccountActive ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              Account {accountStatusLabel}
             </span>
             <span className="rounded-full border border-violet-200 bg-violet-100 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-violet-700">
               {department || 'Unassigned department'}
@@ -178,7 +197,7 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
 
                 <label className="absolute -bottom-1 -right-1 inline-flex cursor-pointer items-center justify-center rounded-full border border-violet-200 bg-white p-2 text-violet-700 shadow-md hover:bg-violet-50">
                   <Camera className="h-4 w-4" />
-                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={updateAvatar} className="sr-only" />
+                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={updateAvatar} disabled={saving === 'photo'} className="sr-only" />
                 </label>
               </div>
 
@@ -202,7 +221,7 @@ export default function HeadProfileImageSettingsWorkspace({ user, department, on
                 <label className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-[10px] font-bold text-violet-700 transition hover:bg-violet-100">
                   <Camera className="h-3.5 w-3.5" />
                   Upload profile image
-                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={updateAvatar} className="sr-only" />
+                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={updateAvatar} disabled={saving === 'photo'} className="sr-only" />
                 </label>
               </div>
             </div>

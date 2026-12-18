@@ -25,16 +25,30 @@ const resolveStoredDocumentPath = (storedPath) => {
 };
 const canAccessReference = async (req, referenceModel, referenceId) => {
   if (referenceModel === 'MaterialRequest') {
-    const request = await MaterialRequest.findById(referenceId).select('requester department status');
+    const request = await MaterialRequest.findById(referenceId).select('requester department status authorizedBy assignedStorekeeper clerkConfirmedAt');
     if (!request) return false;
-    return request.requester.toString() === req.user._id.toString() || (req.user.role === ROLES.HEAD && request.department === req.user.department) || [ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role);
+    if (req.user.role === ROLES.CLERK) return Boolean(request.authorizedBy);
+    if (req.user.role === ROLES.STOREKEEPER) {
+      return Boolean(request.authorizedBy && request.clerkConfirmedAt)
+        && request.assignedStorekeeper?.toString() === req.user._id.toString();
+    }
+    return request.requester.toString() === req.user._id.toString()
+      || (req.user.role === ROLES.HEAD && request.department === req.user.department)
+      || [ROLES.ADMIN, ROLES.PROPERTY_ADMIN].includes(req.user.role);
   }
   if (referenceModel === 'StockTransaction') {
     const transaction = await StockTransaction.findById(referenceId).select('reference referenceModel');
     if (!transaction || transaction.referenceModel !== 'MaterialRequest') return false;
-    const request = await MaterialRequest.findById(transaction.reference).select('requester department');
+    const request = await MaterialRequest.findById(transaction.reference).select('requester department authorizedBy assignedStorekeeper clerkConfirmedAt');
     if (!request) return false;
-    return request.requester.toString() === req.user._id.toString() || (req.user.role === ROLES.HEAD && request.department === req.user.department) || [ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role);
+    if (req.user.role === ROLES.CLERK) return Boolean(request.authorizedBy);
+    if (req.user.role === ROLES.STOREKEEPER) {
+      return Boolean(request.authorizedBy && request.clerkConfirmedAt)
+        && request.assignedStorekeeper?.toString() === req.user._id.toString();
+    }
+    return request.requester.toString() === req.user._id.toString()
+      || (req.user.role === ROLES.HEAD && request.department === req.user.department)
+      || [ROLES.ADMIN, ROLES.PROPERTY_ADMIN].includes(req.user.role);
   }
   return [ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role);
 };
@@ -53,6 +67,9 @@ export const generateIssueDocument = async (req, res, next) => {
 
     if (!request || ![ROLES.CLERK, ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.STOREKEEPER].includes(req.user.role)) return res.status(403).json({ success: false, message: 'You do not have permission to generate this storekeeper receipt.' });
     if (['cancelled', 'rejected_head'].includes(request.status)) return res.status(409).json({ success: false, message: 'Rejected or cancelled requests cannot have issue documents.' });
+    if (req.user.role === ROLES.STOREKEEPER && !(await canAccessReference(req, 'MaterialRequest', request._id))) {
+      return res.status(403).json({ success: false, message: 'Only the assigned Storekeeper can generate documents after Clerk confirmation.' });
+    }
 
     const existing = await Document.findOne({ reference: transaction._id, referenceModel: 'StockTransaction', 'metadata.type': 'issue_slip' });
     if (existing && ['bdu_storekeeper_receipt_v2', 'bdu_fixed_asset_transfer_v1'].includes(existing.metadata?.format) && existing.fileType === 'application/pdf' && existing.filePath && fs.existsSync(path.resolve(existing.filePath))) {
@@ -105,13 +122,26 @@ export const uploadDocument = async (req, res, next) => {
     }
     if (!['MaterialRequest', 'Inventory', 'StockTransaction'].includes(referenceModel) || !referenceId) return res.status(400).json({ error: 'A valid document reference is required.' });
     const reference = referenceModel === 'MaterialRequest'
-      ? await MaterialRequest.findById(referenceId).select('requester department status')
+      ? await MaterialRequest.findById(referenceId).select('requester department status authorizedBy')
       : referenceModel === 'Inventory'
         ? await Inventory.findById(referenceId).select('_id')
         : await StockTransaction.findById(referenceId).select('_id');
     if (!reference) return res.status(404).json({ error: 'Referenced resource not found.' });
     if (!(await canAccessReference(req, referenceModel, referenceId))) return res.status(403).json({ success: false, message: 'You do not have permission to attach a document to this resource.' });
-    if (referenceModel === 'MaterialRequest' && req.user.role === ROLES.CLERK && !['authorized', 'assigned', 'ready', 'partially_issued', 'issued', 'transaction_recorded', 'completed'].includes(reference.status)) return res.status(403).json({ error: 'Documents cannot be attached before property authorization.' });
+    if (referenceModel === 'MaterialRequest' && req.user.role === ROLES.CLERK && ![
+      'authorized',
+      'assigned',
+      'ready',
+      'partially_issued',
+      'issued',
+      'transaction_recorded',
+      'completed',
+      'Pending Clerk Printing',
+      'Pending Storekeeper Processing',
+      'Partially Issued',
+      'Fully Issued',
+      'Completed',
+    ].includes(reference.status)) return res.status(403).json({ error: 'Documents cannot be attached before property authorization.' });
 
     const document = new Document({
       fileName: path.basename(req.file.filename),
@@ -138,12 +168,14 @@ export const getDocuments = async (req, res, next) => {
     const { referenceId, referenceModel } = req.query;
     if (!referenceId || !['MaterialRequest', 'Inventory', 'StockTransaction'].includes(referenceModel)) return res.status(400).json({ success: false, message: 'A valid document reference is required.' });
     if (referenceModel === 'MaterialRequest') {
-      const request = await MaterialRequest.findById(referenceId).select('requester department');
+      const request = await MaterialRequest.findById(referenceId).select('requester department authorizedBy');
       if (!request) return res.status(404).json({ success: false, message: 'Referenced request not found.' });
-      const isOwner = request.requester.toString() === req.user._id.toString();
-      const isDepartmentHead = req.user.role === ROLES.HEAD && request.department === req.user.department;
-      const isOperational = [ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role);
-      if (!isOwner && !isDepartmentHead && !isOperational) return res.status(403).json({ success: false, message: 'You do not have permission to access these documents.' });
+      if (!(await canAccessReference(req, referenceModel, referenceId))) return res.status(403).json({ success: false, message: 'You do not have permission to access these documents.' });
+    } else if (referenceModel === 'StockTransaction') {
+      if (![ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role)
+        || !(await canAccessReference(req, referenceModel, referenceId))) {
+        return res.status(403).json({ success: false, message: 'You do not have permission to access these documents.' });
+      }
     } else if (![ROLES.ADMIN, ROLES.PROPERTY_ADMIN, ROLES.CLERK, ROLES.STOREKEEPER].includes(req.user.role)) {
       return res.status(403).json({ success: false, message: 'You do not have permission to access these documents.' });
     }

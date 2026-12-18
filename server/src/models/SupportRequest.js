@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { ETHIOPIAN_PHONE_ERROR_MESSAGE, isValidEthiopianPhone } from '../../../shared/ethiopianPhone.js';
 
 const deliveryStatusSchema = new mongoose.Schema({
   status: { type: String, enum: ['sent', 'failed', 'not_configured'], required: true },
@@ -16,7 +17,15 @@ const supportRequestSchema = new mongoose.Schema(
     supervisorName: { type: String, trim: true, maxlength: 120 },
     usernamePreference: { type: String, trim: true, maxlength: 80 },
     sex: { type: String, enum: ['Female', 'Male', 'Other', 'Prefer not to say'] },
-    phone: { type: String, trim: true, maxlength: 40 },
+    phone: {
+      type: String,
+      trim: true,
+      maxlength: 40,
+      validate: {
+        validator: (value) => !value || isValidEthiopianPhone(value),
+        message: ETHIOPIAN_PHONE_ERROR_MESSAGE,
+      },
+    },
     requestedRole: { type: String, enum: ['Requester', 'Storekeeper', 'Head', 'Property Admin', 'Clerk', 'Admin'] },
     subject: { type: String, required: true, trim: true, maxlength: 180 },
     message: { type: String, required: true, trim: true, maxlength: 4000 },
